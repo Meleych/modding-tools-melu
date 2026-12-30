@@ -1,6 +1,8 @@
 name: modding-tools-melu
 displayName: "Mod editor"
 author: "@Melushka_frr & Claude"
-description: "(Vibecoded)"
-version: "Build 4"
+description: "(Vibecoded)
+This mod adds few tools what can help with modding"
+subtitle: "Vibecoded"
+version: "Build 5"
 minGameVersion: "159"
