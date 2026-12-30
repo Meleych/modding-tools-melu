@@ -1,4 +1,4 @@
-// Mod Tools: JSON editor, sprite editor, planet mesh editor and live reload for Mindustry mods.
+// Mod Tools: JSON editor, sprite editor, planet mesh editor, parts/drawers editor and live reload for Mindustry mods.
 var Jval = Packages.arc.util.serialization.Jval;
 var DataPatcher = Packages.mindustry.mod.DataPatcher;
 var PatchAsset = Packages.mindustry.mod.data.PatchAsset;
@@ -264,7 +264,19 @@ var FIELDS = {
     units: {type: "flying", speed: 1, hitSize: 8, itemCapacity: 30, flying: true, armor: 0, range: 120, weapons: []},
     status: {damage: 0, speedMultiplier: 1, damageMultiplier: 1, healthMultiplier: 1}
 };
-var TYPES = ["Wall", "GenericCrafter", "Drill", "Conveyor", "ItemTurret", "PowerTurret", "SolarGenerator", "ConsumeGenerator", "Battery", "PowerNode", "StorageBlock", "Router", "Floor"];
+var TYPES = ["Wall", "Door", "AutoDoor", "ShieldWall", "Thruster", "GenericCrafter", "AttributeCrafter", "HeatCrafter", "HeatProducer", "HeatConductor", "Separator", "Incinerator", "Drill", "BurstDrill", "BeamDrill", "WallCrafter", "Fracker", "Pump", "SolidPump", "Conveyor", "ArmoredConveyor", "StackConveyor", "Duct", "DuctRouter", "DuctBridge", "OverflowDuct", "Junction", "Router", "Sorter", "OverflowGate", "ItemBridge", "Unloader", "DirectionalUnloader", "MassDriver", "Conduit", "ArmoredConduit", "LiquidRouter", "LiquidJunction", "LiquidBridge", "ItemTurret", "LiquidTurret", "PowerTurret", "LaserTurret", "ContinuousTurret", "ContinuousLiquidTurret", "PayloadAmmoTurret", "PointDefenseTurret", "TractorBeamTurret", "BuildTurret", "RepairTurret", "SolarGenerator", "ConsumeGenerator", "ThermalGenerator", "HeaterGenerator", "NuclearReactor", "ImpactReactor", "VariableReactor", "Battery", "PowerNode", "LongPowerNode", "BeamNode", "PowerDiode", "MendProjector", "OverdriveProjector", "ForceProjector", "RegenProjector", "ShockwaveTower", "ShockMine", "Radar", "BaseShield", "LightBlock", "CoreBlock", "StorageBlock", "UnitFactory", "Reconstructor", "UnitAssembler", "RepairTower", "Constructor", "PayloadConveyor", "PayloadRouter", "PayloadMassDriver", "LaunchPad", "LandingPad", "Accelerator", "LogicBlock", "LogicDisplay", "MemoryBlock", "MessageBlock", "SwitchBlock", "CanvasBlock", "Floor", "OverlayFloor", "OreBlock", "ShallowLiquid", "StaticWall", "Prop", "TreeBlock", "SteamVent"];
+// nested "type" settings get a picker too, chosen by how the current value looks
+var NESTED = {
+    BulletType: ["BasicBulletType", "ArtilleryBulletType", "BombBulletType", "MissileBulletType", "FlakBulletType", "LaserBulletType", "LaserBoltBulletType", "RailBulletType", "SapBulletType", "ShrapnelBulletType", "LightningBulletType", "LiquidBulletType", "FireBulletType", "EmpBulletType", "ExplosionBulletType", "PointBulletType", "ContinuousLaserBulletType", "ContinuousFlameBulletType"],
+    Ability: ["ForceFieldAbility", "RepairFieldAbility", "StatusFieldAbility", "ShieldRegenFieldAbility", "EnergyFieldAbility", "SuppressionFieldAbility", "ShieldArcAbility", "ArmorPlateAbility", "RegenAbility", "LiquidRegenAbility", "LiquidExplodeAbility", "MoveEffectAbility", "MoveLightningAbility", "SpawnDeathAbility", "UnitSpawnAbility"],
+    Draw: ["DrawDefault", "DrawRegion", "DrawMulti", "DrawFlame", "DrawArcSmelt", "DrawCrucibleFlame", "DrawPlasma", "DrawLiquidRegion", "DrawLiquidTile", "DrawBubbles", "DrawParticles", "DrawSoftParticles", "DrawPistons", "DrawWeave", "DrawGlowRegion", "DrawWarmupRegion", "DrawBlurSpin", "DrawFrames", "DrawCultivator", "DrawCircles", "DrawPulseShape", "DrawSpikes"] 
+};
+function nestedKind(v){
+    var t = String(v);
+    if(t.indexOf("BulletType") >= 0) return "BulletType";
+    if(t.indexOf("Ability") >= 0) return "Ability";
+    return t.indexOf("Draw") == 0 ? "Draw" : null;
+}
 
 function openEditor(mod, file){
     var ext = String(file.extension()), data = null;
@@ -347,6 +359,8 @@ function openForm(mod, file, data){
             })).growX().get();
         }else if(k == "type" && obj === data && folder == "blocks"){
             t.button(safe(String(v)), Styles.flatBordert, run(function(){ choose("Block type", TYPES, function(n){ obj[k] = n; rebuild(); }); })).growX().height(44);
+        }else if(k == "type" && nestedKind(v) != null){
+            t.button(safe(String(v)), Styles.flatBordert, run(function(){ choose("Type", NESTED[nestedKind(v)], function(n){ obj[k] = n; rebuild(); }); })).growX().height(44);
         }else if(typeof v == "string" && String(k).toLowerCase().indexOf("color") >= 0 && isHexColor(v)){
             var c = Color.valueOf(v);
             var img = t.image(Tex.whiteui).size(40).padRight(6).get();
@@ -1086,7 +1100,7 @@ var refreshExplorer = null; // redraws the explorer after files change
 var closed = {};            // folders the user collapsed
 var thumbs = {};            // sprite previews, freed when the explorer closes
 
-var FOLDERS = {"content/planets": "Planets", "content/blocks": "Blocks", "content/items": "Items", "content/liquids": "Liquids", "content/units": "Units", "content/status": "Status effects", "sprites": "Sprites", "sprites-override": "Replaced game sprites", "scripts": "Scripts", "bundles": "Translations", "": "Mod info and other files"};
+var FOLDERS = {"content/planets": "Planets", "content/blocks": "Blocks", "content/items": "Items", "content/liquids": "Liquids", "content/units": "Units", "content/status": "Status effects", "content/weathers": "Weather", "sprites": "Sprites", "sprites-override": "Replaced game sprites", "scripts": "Scripts", "bundles": "Translations", "": "Mod info and other files"};
 
 // every "new file" choice: title, explanation, folder, starting text (null = sprite)
 var KINDS = [
@@ -1098,6 +1112,16 @@ var KINDS = [
     ["Factory", "Turns one item into another", "content/blocks", '{\n  "name": "%NAME%",\n  "type": "GenericCrafter",\n  "size": 2,\n  "category": "crafting",\n  "requirements": ["copper/30"],\n  "craftTime": 60,\n  "consumes": {"items": ["copper/2"]},\n  "outputItem": "lead/1"\n}\n'],
     ["Unit", "A flying unit", "content/units", '{\n  "name": "%NAME%",\n  "type": "flying",\n  "speed": 2,\n  "health": 100,\n  "hitSize": 8\n}\n'],
     ["Status effect", "A buff or debuff", "content/status", '{\n  "name": "%NAME%",\n  "speedMultiplier": 0.8\n}\n'],
+    ["Power turret", "Shoots using power", "content/blocks", '{\n  "name": "%NAME%",\n  "type": "PowerTurret",\n  "size": 2,\n  "category": "turret",\n  "requirements": ["copper/40",\n  "lead/40"],\n  "reload": 40,\n  "range": 160,\n  "consumes": {"power": 3},\n  "shootType": {"type": "LaserBoltBulletType",\n  "damage": 20,\n  "speed": 5,\n  "lifetime": 32}\n}\n'],
+    ["Liquid turret", "Sprays liquid", "content/blocks", '{\n  "name": "%NAME%",\n  "type": "LiquidTurret",\n  "size": 2,\n  "category": "turret",\n  "requirements": ["metaglass/30"],\n  "range": 130,\n  "reload": 3,\n  "ammoTypes": {"water": {"type": "LiquidBulletType",\n  "liquid": "water"}}\n}\n'],
+    ["Generator", "Burns items for power", "content/blocks", '{\n  "name": "%NAME%",\n  "type": "ConsumeGenerator",\n  "size": 2,\n  "category": "power",\n  "requirements": ["copper/30"],\n  "powerProduction": 2,\n  "itemDuration": 90,\n  "consumes": {"item": "coal"}\n}\n'],
+    ["Battery", "Stores power", "content/blocks", '{\n  "name": "%NAME%",\n  "type": "Battery",\n  "category": "power",\n  "requirements": ["copper/5"],\n  "consumes": {"powerBuffered": 4000}\n}\n'],
+    ["Power node", "Links the power grid", "content/blocks", '{\n  "name": "%NAME%",\n  "type": "PowerNode",\n  "category": "power",\n  "requirements": ["copper/2"],\n  "laserRange": 6,\n  "maxNodes": 10\n}\n'],
+    ["Conveyor", "Moves items", "content/blocks", '{\n  "name": "%NAME%",\n  "type": "Conveyor",\n  "category": "distribution",\n  "requirements": ["copper/1"],\n  "speed": 0.05\n}\n'],
+    ["Pump", "Pumps liquid", "content/blocks", '{\n  "name": "%NAME%",\n  "type": "Pump",\n  "category": "liquid",\n  "requirements": ["copper/15"],\n  "pumpAmount": 0.12\n}\n'],
+    ["Mender", "Repairs nearby blocks", "content/blocks", '{\n  "name": "%NAME%",\n  "type": "MendProjector",\n  "size": 2,\n  "category": "effect",\n  "requirements": ["copper/30"],\n  "range": 80,\n  "healPercent": 10,\n  "consumes": {"power": 1.5}\n}\n'],
+    ["Floor", "Ground tile", "content/blocks", '{\n  "name": "%NAME%",\n  "type": "Floor",\n  "variants": 3\n}\n'],
+    ["Weather", "Rain, snow or dust", "content/weathers", '{\n  "name": "%NAME%",\n  "type": "ParticleWeather",\n  "color": "c2a27a",\n  "density": 1200,\n  "xspeed": 5,\n  "yspeed": -2\n}\n'],
     ["Sprite", "A blank picture. Give it the same name as your block or item", "sprites", null]
 ];
 
@@ -1432,6 +1456,337 @@ function openTools(){
     d.show();
 }
 
+// ---------- parts / drawers editor ----------
+// The preview is this mod's own approximation of how the game draws parts: heat glows, children and custom drawers are not all shown.
+var PART_DEFAULTS = {
+    RegionPart: {suffix: "-part", name: "", progress: "warmup", x: 0, y: 0, rotation: 0, moveX: 0, moveY: 0, moveRot: 0, mirror: true, under: false, color: "ffffff", colorTo: "ffffff"},
+    ShapePart: {progress: "warmup", x: 0, y: 0, rotation: 0, sides: 4, radius: 3, radiusTo: 5, rotateSpeed: 2, hollow: false, stroke: 1, mirror: false, color: "ffd37f"},
+    HaloPart: {progress: "warmup", x: 0, y: 0, shapes: 3, sides: 3, radius: 2, triLength: 4, tri: true, haloRadius: 8, haloRotateSpeed: 1, mirror: false, color: "ffd37f"},
+    FlarePart: {progress: "warmup", x: 0, y: 0, sides: 4, radius: 3, radiusTo: 10, stroke: 2, rotation: 45, mirror: false, color1: "ffd37f"}
+};
+var DRAWER_DEFAULTS = {
+    DrawDefault: {}, DrawRegion: {suffix: "-top", x: 0, y: 0, rotation: 0, rotateSpeed: 0, spinSprite: false},
+    DrawTurret: {parts: []}, DrawGlowRegion: {suffix: "-glow", color: "ff6060"}, DrawWarmupRegion: {suffix: "-top", color: "ffffff"},
+    DrawLiquidRegion: {suffix: "-liquid"}, DrawPistons: {suffix: "-piston", sinMag: 4, sinScl: 6, sides: 4},
+    DrawFlame: {flameColor: "ffc999"}, DrawBubbles: {color: "7457ce", amount: 12, spread: 5}, DrawParticles: {color: "f2d585", particles: 20, particleRad: 7}
+};
+var PROGRESS = ["warmup", "reload", "smoothReload", "charge", "recoil", "heat", "life"];
+
+function openPartsEditor(){
+    var d = new BaseDialog("Parts / Drawers Editor");
+    var mod = null, file = null, data = null, saved = "", kind = "blocks", targets = [], drawers = [], firstDrawers = "";
+    var all = false, playing = [], zoom = 1, side = new Table(), sprites = {}, textures = {};
+
+    function free(){ for(var k in textures) textures[k].dispose(); textures = {}; }
+    function dirty(){ return data != null && JSON.stringify(output()) != saved; }
+    function guard(then){
+        if(!dirty()) then();
+        else Vars.ui.showConfirm("Unsaved changes", "Discard your changes?", run(then));
+    }
+    function choiceButton(t, text, list, picked){
+        t.button(safe(text), Styles.flatBordert, run(function(){ choose("Choose", list, picked); })).growX().height(44);
+    }
+
+    // every block and unit file of every folder mod
+    function files(){
+        var out = [];
+        folderMods().forEach(function(m){
+            ["blocks", "units"].forEach(function(folder){
+                walk(m.file.child("content/" + folder), []).forEach(function(f){
+                    var e = String(f.extension());
+                    if(e == "json" || e == "hjson") out.push({mod: m, file: f, kind: folder, title: m.title + ": " + f.nameWithoutExtension() + " (" + folder + ")"});
+                });
+            });
+        });
+        return out;
+    }
+
+    function load(entry){
+        var parsed;
+        try{ parsed = parse(entry.file.readString()); }
+        catch(e){ Vars.ui.showErrorMessage("This file has a JSON error.\n" + safe(e.message)); return; }
+        mod = entry.mod; file = entry.file; kind = entry.kind; data = parsed; playing = []; all = false;
+        free(); sprites = {};
+        ["sprites", "sprites-override"].forEach(function(dir){
+            walk(mod.file.child(dir), []).forEach(function(f){ if(String(f.extension()) == "png") sprites[String(f.nameWithoutExtension())] = f; });
+        });
+        drawers = [];
+        if(kind == "blocks"){
+            var dr = data.drawer;
+            if(dr === undefined || dr === null) drawers = [{type: String(data.type).indexOf("Turret") >= 0 ? "DrawTurret" : "DrawDefault"}];
+            else if(dr.type == "DrawMulti") drawers = copyOf(dr.drawers || []);
+            else drawers = Array.isArray(dr) ? copyOf(dr) : [copyOf(dr)];
+            drawers = drawers.map(function(x){ return typeof x == "string" ? {type: x} : x; });
+        }
+        firstDrawers = JSON.stringify(drawers);
+        saved = JSON.stringify(output());
+        rebuild();
+    }
+
+    function output(){
+        var out = copyOf(data);
+        if(kind == "blocks" && JSON.stringify(drawers) != firstDrawers){
+            if(drawers.length == 0) delete out.drawer;
+            else out.drawer = drawers.length == 1 ? drawers[0] : {type: "DrawMulti", drawers: drawers};
+        }
+        return out;
+    }
+
+    // lists of parts: turret drawers, the unit itself and its weapons
+    function partTargets(){
+        var out = [];
+        function add(title, owner, x, y, mirror){ out.push({title: title, owner: owner, x: x || 0, y: y || 0, mirror: mirror}); }
+        if(kind == "blocks") drawers.forEach(function(dr, i){ if(dr.type == "DrawTurret") add("Turret parts (drawer #" + (i + 1) + ")", dr, 0, 0, false); });
+        else{
+            add("Unit parts", data, 0, 0, false);
+            (data.weapons || []).forEach(function(w, i){ add("Weapon #" + (i + 1) + " parts " + (w.name || ""), w, Number(w.x || 0), Number(w.y || 0), w.mirror !== false); });
+        }
+        return out;
+    }
+
+    // ----- drawing -----
+    function region(name){
+        var full = String(mod.name) + "-" + name;
+        var r = Core.atlas.find(full);
+        if(Core.atlas.isFound(r)) return r;
+        r = Core.atlas.find(name);
+        if(Core.atlas.isFound(r)) return r;
+        var f = sprites[name] || sprites[name.indexOf(mod.name + "-") == 0 ? name.substring(mod.name.length + 1) : full];
+        if(!f) return null;
+        if(!textures[name]) textures[name] = new Packages.arc.graphics.Texture(f);
+        return new Packages.arc.graphics.g2d.TextureRegion(textures[name]);
+    }
+
+    function background(x, y, w, h){
+        var path = "sprites/schematic-background.png";
+        Draw.color();
+        if(Core.assets.isLoaded(path)){
+            var tex = Core.assets.get(path);
+            tex.setWrap(Packages.arc.graphics.Texture.TextureWrap.repeat);
+            var r = Draw.wrap(tex);
+            r.setU2(w / Scl.scl(64)); r.setV2(h / Scl.scl(64));
+            Draw.rect(r, x + w / 2, y + h / 2, w, h);
+        }else{
+            Draw.color(Color.valueOf("262a3d")); Fill.crect(x, y, w, h);
+            Draw.color(Color.valueOf("3b415c")); Lines.stroke(1);
+            for(var i = 0; i < w; i += Scl.scl(32)) Lines.line(x + i, y, x + i, y + h);
+            for(var j = 0; j < h; j += Scl.scl(32)) Lines.line(x, y + j, x + w, y + j);
+        }
+        Draw.color();
+    }
+
+    function draw(e){
+        var x0 = e.x, y0 = e.y, w = e.getWidth(), h = e.getHeight();
+        background(x0, y0, w, h);
+        if(data == null) return;
+        var cx = x0 + w / 2, cy = y0 + h / 2, time = Time.globalTime;
+        var name = String(file.nameWithoutExtension()), size = Number(data.size || 1);
+        var unit = Math.min(w, h) / (kind == "blocks" ? size * 8 * 2.2 : Number(data.hitSize || 8) * 4) * zoom; // pixels per world unit
+
+        function sprite(n, x, y, rot, flip){
+            var r = region(n);
+            if(r == null) return false;
+            Draw.rect(r, cx + x * unit, cy + y * unit, r.width * 0.25 * unit * (flip ? -1 : 1), r.height * 0.25 * unit, rot || 0);
+            return true;
+        }
+        function active(o){ return all || playing.indexOf(o) >= 0; }
+        function progress(o){ return active(o) ? (1 - Math.cos(time / 25)) / 2 : 0; }
+
+        function part(p, ox, oy, side){
+            var t = progress(p), type = p.type || "RegionPart";
+            var x = ox + (Number(p.x || 0) + Number(p.moveX || 0) * t) * side, y = oy + Number(p.y || 0) + Number(p.moveY || 0) * t;
+            var rot = (Number(p.rotation || 0) + Number(p.moveRot || 0) * t) * side;
+            var px = cx + x * unit, py = cy + y * unit;
+            Draw.color(colorOf(p.color || p.color1, "ffffff"));
+            if(type == "RegionPart"){
+                if(p.colorTo) Draw.color(colorOf(p.color, "ffffff").cpy().lerp(colorOf(p.colorTo, "ffffff"), t));
+                var n = p.name ? String(p.name) : name + (p.suffix || "");
+                var own = p.mirror && region(n + (side > 0 ? "-r" : "-l")) != null;
+                sprite(own ? n + (side > 0 ? "-r" : "-l") : n, x, y, rot, !own && side < 0);
+            }else if(type == "ShapePart"){
+                var rad = (Number(p.radius || 3) + (Number(p.radiusTo === undefined ? p.radius || 3 : p.radiusTo) - Number(p.radius || 3)) * t) * unit;
+                var spin = rot + (active(p) ? time * Number(p.rotateSpeed || 0) : 0);
+                if(p.hollow){ Lines.stroke(Number(p.stroke || 1) * unit); Lines.poly(px, py, p.sides || 4, rad, spin); }
+                else Fill.poly(px, py, p.sides || 4, rad, spin);
+            }else if(type == "HaloPart"){
+                var count = Math.min(50, p.shapes || 3);
+                for(var i = 0; i < count; i++){
+                    var a = i * 360 / count + (active(p) ? time * Number(p.haloRotateSpeed || 0) : 0);
+                    var hx = px + Math.cos(a * Math.PI / 180) * (p.haloRadius || 8) * unit, hy = py + Math.sin(a * Math.PI / 180) * (p.haloRadius || 8) * unit;
+                    if(p.tri) Drawf.tri(hx, hy, (p.radius || 2) * unit, (p.triLength || 4) * unit, a);
+                    else Fill.poly(hx, hy, p.sides || 3, (p.radius || 2) * unit, a);
+                }
+            }else if(type == "FlarePart"){
+                var len = (Number(p.radius || 3) + (Number(p.radiusTo || 10) - Number(p.radius || 3)) * t) * unit;
+                for(var k = 0; k < (p.sides || 4); k++) Drawf.tri(px, py, Number(p.stroke || 2) * unit, len, rot + k * 360 / (p.sides || 4));
+            }
+            Draw.color();
+        }
+        function parts(owner, ox, oy, side, under){
+            (owner.parts || []).forEach(function(p){ if(!!p.under == under) part(p, ox, oy, side); });
+        }
+        function mirrored(owner, ox, oy, under, mirrorWeapon){
+            (mirrorWeapon ? [1, -1] : [1]).forEach(function(w){
+                (owner.parts || []).forEach(function(p){
+                    if(!!p.under != under) return;
+                    part(p, ox * w, oy, w);
+                    if(p.mirror && !mirrorWeapon) part(p, ox, oy, -1);
+                });
+            });
+        }
+
+        if(kind == "units"){
+            mirrored(data, 0, 0, true, false);
+            sprite(name, 0, 0);
+            mirrored(data, 0, 0, false, false);
+            (data.weapons || []).forEach(function(wp){
+                var wx = Number(wp.x || 0), wy = Number(wp.y || 0), two = wp.mirror !== false;
+                mirrored(wp, wx, wy, true, two);
+                if(wp.name){ sprite(String(wp.name), wx, wy); if(two) sprite(String(wp.name), -wx, wy, 0, true); }
+                mirrored(wp, wx, wy, false, two);
+            });
+            return;
+        }
+        drawers.forEach(function(dr){
+            var on = active(dr), t = progress(dr), type = dr.type, n = dr.name ? String(dr.name) : name + (dr.suffix || DRAWER_DEFAULTS[type] && DRAWER_DEFAULTS[type].suffix || "");
+            if(type == "DrawTurret"){
+                sprite("block-" + size, 0, 0);
+                mirrored(dr, 0, 0, true, false);
+                sprite(name, 0, 0);
+                mirrored(dr, 0, 0, false, false);
+            }else if(type == "DrawDefault") sprite(name, 0, 0);
+            else if(type == "DrawRegion") sprite(n, Number(dr.x || 0), Number(dr.y || 0), Number(dr.rotation || 0) + (on ? time * Number(dr.rotateSpeed || 0) : 0));
+            else if(type == "DrawPistons"){
+                for(var s = 0; s < 4; s++){
+                    var off = on ? Math.sin(time / (dr.sinScl || 6)) * (dr.sinMag || 4) / 4 : 0, ang = s * Math.PI / 2;
+                    sprite(n, Math.cos(ang) * off, Math.sin(ang) * off, s * 90);
+                }
+            }else if(type == "DrawBubbles" || type == "DrawParticles" || type == "DrawFlame"){
+                if(!on) return;
+                Draw.color(colorOf(dr.color || dr.flameColor, "ffc999"));
+                if(type == "DrawFlame") Fill.circle(cx, cy, (2 + t) * unit);
+                else for(var i = 0; i < Math.min(60, dr.amount || dr.particles || 12); i++){
+                    var life = (time / 60 + i * 0.37) % 1, a = i * 2.4, far = (dr.spread || dr.particleRad || 5) * (type == "DrawBubbles" ? 1 : 1 - life) * unit;
+                    Fill.circle(cx + Math.cos(a) * far, cy + Math.sin(a) * far, life * 0.8 * unit);
+                }
+                Draw.color();
+            }else{
+                if(type == "DrawGlowRegion" || type == "DrawWarmupRegion"){ Draw.color(colorOf(dr.color, "ffffff")); Draw.alpha(t); }
+                sprite(n, 0, 0);
+                Draw.color();
+            }
+        });
+    }
+
+    var view = extend(Element, {draw: function(){ draw(this); Draw.reset(); }});
+
+    // ----- controls -----
+    function playButton(t, on, toggle){
+        var b = t.button(Icon.play, Styles.cleari, run(toggle)).size(44).get();
+        b.update(run(function(){ b.setColor(on() ? Color.gold : Color.white); }));
+    }
+
+    function fields(card, obj, defaults){
+        var keys = Object.keys(defaults);
+        Object.keys(obj).forEach(function(k){ if(keys.indexOf(k) < 0) keys.push(k); });
+        keys.forEach(function(k){
+            if(k == "type" || k == "parts") return;
+            var row = new Table(), v = obj[k] === undefined ? defaults[k] : obj[k];
+            row.add(safe(k)).width(150).left();
+            if(k == "progress" && typeof v == "string") choiceButton(row, v, PROGRESS, function(n){ obj[k] = n; rebuild(); });
+            else if(typeof v == "boolean"){
+                var b = row.button("", Styles.togglet, run(function(){ v = !v; obj[k] = v; })).size(110, 40).left().get();
+                b.update(run(function(){ b.setText(v ? "Yes" : "No"); b.setChecked(v); }));
+            }else if(typeof v == "object") row.add("[lightgray]edit with Explorer").left().growX();
+            else{
+                var f = row.field(String(v), cons(function(text){
+                    var s = String(text), n = Number(s);
+                    var numeric = typeof v == "number", ok = !numeric || (s.trim() != "" && isFinite(n));
+                    if(ok) obj[k] = numeric ? n : s;
+                    f.color.set(ok ? Color.white : Color.scarlet);
+                })).growX().get();
+            }
+            card.add(row).growX().row();
+        });
+    }
+
+    function card(form, list, index, defaults, fallback){
+        var obj = list[index], type = obj.type || fallback, box = new Table(Styles.grayPanel), top = new Table();
+        box.margin(8);
+        top.add("[accent]#" + (index + 1) + " " + safe(type)).left().growX();
+        playButton(top, function(){ return playing.indexOf(obj) >= 0; }, function(){
+            var at = playing.indexOf(obj);
+            if(at >= 0) playing.splice(at, 1); else playing.push(obj);
+        });
+        top.button(Icon.copy, Styles.cleari, run(function(){ list.splice(index + 1, 0, copyOf(obj)); rebuild(); })).size(44);
+        top.button(Icon.trash, Styles.cleari, run(function(){
+            Vars.ui.showConfirm("Delete", "Delete " + type + "?", run(function(){ list.splice(index, 1); rebuild(); }));
+        })).size(44);
+        box.add(top).growX().row();
+        fields(box, obj, defaults[type] || {});
+        form.add(box).growX().padTop(6).row();
+    }
+
+    function addButton(form, text, defaults, getList){
+        form.button(text, Icon.add, run(function(){
+            choose(text, Object.keys(defaults), function(n){
+                var fresh = copyOf(defaults[n]);
+                fresh.type = n;
+                if(fresh.name === "") delete fresh.name;
+                getList().push(fresh);
+                rebuild();
+            });
+        })).growX().height(48).padTop(6).row();
+    }
+
+    function rebuild(){
+        side.clear(); side.top();
+        choiceButton(side, file == null ? "Choose a block or unit" : file.nameWithoutExtension(), files().map(function(e){ return e.title; }), function(n){
+            var found = files().filter(function(e){ return e.title == n; });
+            if(found.length > 0) guard(function(){ load(found[0]); });
+        });
+        side.row();
+        if(data == null){ side.add("[lightgray]Only mods stored as folders can be edited.").wrap().growX(); return; }
+        var form = new Table();
+        form.top();
+        if(hasComments(String(file.readString()))) form.add("[scarlet]Saving removes comments from this file.").wrap().growX().row();
+        if(kind == "blocks"){
+            form.add("[accent]Drawers").left().padTop(8).row();
+            drawers.forEach(function(unused, i){ card(form, drawers, i, DRAWER_DEFAULTS, "DrawDefault"); });
+            addButton(form, "Add drawer", DRAWER_DEFAULTS, function(){ return drawers; });
+        }
+        partTargets().forEach(function(target){
+            form.add("[accent]" + safe(target.title)).left().padTop(12).row();
+            (target.owner.parts || []).forEach(function(unused, i){ card(form, target.owner.parts, i, PART_DEFAULTS, "RegionPart"); });
+            addButton(form, "Add part", PART_DEFAULTS, function(){ if(!target.owner.parts) target.owner.parts = []; return target.owner.parts; });
+        });
+        side.pane(form).grow();
+    }
+
+    function save(){
+        if(file == null) return;
+        var out = output();
+        file.writeString(JSON.stringify(out, null, 2) + "\n");
+        saved = JSON.stringify(out);
+        Vars.ui.showInfoFade("Saved. Restart the game to see it in-game.");
+    }
+
+    var box = new Table();
+    box.setClip(true);
+    box.add(view).grow();
+    if(screenW() > 800){ d.cont.add(box).grow(); d.cont.add(side).width(430).growY().padLeft(6); }
+    else{ d.cont.add(box).growX().height(280).row(); d.cont.add(side).grow(); }
+
+    d.buttons.button("Back", Icon.left, run(function(){ guard(function(){ free(); d.hide(); }); })).size(130, 56);
+    var play = d.buttons.button("Play all", Icon.play, run(function(){ all = !all; if(!all) playing = []; })).size(170, 56).get();
+    play.update(run(function(){ play.setText(all ? "Stop all" : "Play all"); }));
+    d.buttons.button("-", run(function(){ zoom = Math.max(0.25, zoom / 1.25); })).size(56);
+    d.buttons.button("+", run(function(){ zoom = Math.min(6, zoom * 1.25); })).size(56);
+    d.buttons.button("Save", Icon.save, run(save)).size(130, 56);
+    rebuild();
+    d.show();
+}
+
 // ---------- planet mesh editor ----------
 
 var G3d = Packages.mindustry.graphics.g3d;
@@ -1440,6 +1795,48 @@ var FrameBuffer = Packages.arc.graphics.gl.FrameBuffer;
 var Blending = Packages.arc.graphics.Blending;
 // Gl.cullFace is both a number and a function, which the game's JavaScript mixes up
 var CULL_FACE = 0x0B44;
+
+// ---------- rings, asteroids and moons ----------
+// Built only from MatMesh + NoiseMesh, so the planet file works without any script.
+// Each rock is one mesh: very high counts lower the frame rate.
+var BELTS = {
+    "Ring": {count: 120, distance: 1.7, width: 0.35, height: 0.02, size: 0.035, variation: 0.3, tilt: 20, detail: 1, seed: 1, color1: "c9b18a", color2: "8c7a64"},
+    "Asteroid belt": {count: 60, distance: 2.2, width: 0.5, height: 0.25, size: 0.08, variation: 0.6, tilt: 5, detail: 2, seed: 2, color1: "8a7f76", color2: "57504a"},
+    "Small moons": {count: 3, distance: 2.5, width: 0.8, height: 0.6, size: 0.22, variation: 0.4, tilt: 0, detail: 3, seed: 3, color1: "b8bcc4", color2: "6e7080"},
+    "Debris cloud": {count: 80, distance: 1.6, width: 0.6, height: 0, size: 0.03, variation: 0.7, tilt: 0, detail: 1, seed: 4, color1: "9a9fb4", color2: "4a4b53"}
+};
+// key, label, min, max, step
+var BELT_ROWS = [["count", "How many", 1, 200, 1], ["distance", "Distance from center", 0.5, 5, 0.05], ["width", "Width", 0, 2, 0.01],
+    ["height", "Thickness", 0, 2, 0.01], ["size", "Rock size", 0.01, 0.6, 0.005], ["variation", "Size variation", 0, 1, 0.05],
+    ["tilt", "Tilt (degrees)", -90, 90, 1], ["detail", "Rock detail", 1, 4, 1], ["seed", "Seed", 0, 100, 1]];
+
+function buildBelt(entry){
+    var b = entry.belt, state = (Math.round(num(b, "seed", 1)) * 7919 + 13) % 233280;
+    function rand(){ state = (state * 9301 + 49297) % 233280; return state / 233280; }
+    function round(v){ return Math.round(v * 1000) / 1000; }
+    var count = Math.max(1, Math.min(200, Math.round(num(b, "count", 50))));
+    var tilt = num(b, "tilt", 0) * Math.PI / 180, list = [];
+    for(var i = 0; i < count; i++){
+        var angle = (i + rand() * 0.8) / count * Math.PI * 2;
+        var r = num(b, "distance", 2) + (rand() - 0.5) * num(b, "width", 0.3);
+        var x = Math.cos(angle) * r, z = Math.sin(angle) * r, y = (rand() - 0.5) * num(b, "height", 0);
+        if(entry.kind == "Debris cloud"){
+            var up = rand() * 2 - 1, flat = Math.sqrt(1 - up * up);
+            x = Math.cos(angle) * flat * r; y = up * r; z = Math.sin(angle) * flat * r;
+        }
+        var tx = x * Math.cos(tilt) - y * Math.sin(tilt), ty = x * Math.sin(tilt) + y * Math.cos(tilt);
+        var size = num(b, "size", 0.05) * (1 + (rand() - 0.5) * 2 * num(b, "variation", 0));
+        list.push({type: "MatMesh", mat: [round(tx), round(ty), round(z)], mesh: {
+            type: "NoiseMesh", seed: Math.floor(rand() * 1000), radius: round(Math.max(0.005, size)),
+            divisions: Math.max(1, Math.min(4, Math.round(num(b, "detail", 1)))), octaves: 2, persistence: 0.6, scale: 0.5, mag: 0.8,
+            color1: b.color1, color2: b.color2, colorOct: 2, colorThreshold: 0.5
+        }});
+    }
+    entry.meshes = list;
+    return entry;
+}
+
+function newBelt(kind){ return buildBelt({type: "MultiMesh", kind: kind, belt: copyOf(BELTS[kind])}); }
 
 // defaults are the ones the game uses when a mesh leaves a setting out
 // number rows: [json key, label, default, slider min, slider max, step]
@@ -1503,7 +1900,7 @@ function meshType(m){
 function flatten(value, out){
     if(value === undefined || value === null) return out;
     if(Array.isArray(value)) value.forEach(function(v){ flatten(v, out); });
-    else if(meshType(value) == "MultiMesh") flatten(value.meshes, out);
+    else if(meshType(value) == "MultiMesh" && !value.belt) flatten(value.meshes, out);
     else out.push(value);
     return out;
 }
@@ -1548,6 +1945,12 @@ function buildMesh(planet, m){
     }
     if(type == "HexSkyMesh"){
         return new G3d.HexSkyMesh(planet, n("seed"), n("speed"), n("radius"), n("divisions"), colorOf(m.color, "ffffff"), n("octaves"), n("persistence"), n("scale"), n("thresh"));
+    }
+    if(type == "MultiMesh"){
+        var children = m.meshes || [];
+        var group = java.lang.reflect.Array.newInstance(G3d.GenericMesh, children.length);
+        for(var c = 0; c < children.length; c++) group[c] = buildMesh(planet, children[c]);
+        return new G3d.MultiMesh(group);
     }
     if(type == "MatMesh"){
         // only moving is previewed; other transforms are kept in the file untouched
@@ -1622,6 +2025,7 @@ function planetPreview(model, report){
         });
         m.clouds.concat(m.surface).forEach(function(e){
             if(meshType(e) == "HexSkyMesh") far = Math.max(far, radius * (1 + num(e, "radius", 1)));
+            if(e.belt) far = Math.max(far, num(e.belt, "distance", 2) + num(e.belt, "width", 0) / 2 + num(e.belt, "size", 0.1) * 2);
             // a moved mesh, such as a small moon, has to stay in the picture
             if(meshType(e) == "MatMesh" && e.mat){
                 var t = e.mat, v = Array.isArray(t) ? t : [t.x || 0, t.y || 0, t.z || 0];
@@ -1990,7 +2394,7 @@ function openPlanetEditor(){
         var head = new Button(Styles.flatt);
         head.left();
         head.image(isOpen ? Icon.downOpen : Icon.rightOpen).size(20).padRight(8);
-        head.add("#" + (index + 1) + "  " + (info ? info.title : safe(type))).left().growX();
+        head.add("#" + (index + 1) + "  " + (entry.belt ? safe(entry.kind) : info ? info.title : safe(type))).left().growX();
         head.clicked(run(function(){
             var at = expanded.indexOf(entry);
             if(at >= 0) expanded.splice(at, 1); else expanded.push(entry);
@@ -2011,7 +2415,15 @@ function openPlanetEditor(){
         })).size(44);
         card.add(top).growX().row();
 
-        if(isOpen && !info){
+        if(isOpen && entry.belt){
+            var again = function(){ buildBelt(entry); };
+            BELT_ROWS.forEach(function(r){ slider(card, entry.belt, r[0], r[1], BELTS["Ring"][r[0]], r[2], r[3], r[4], again); });
+            [["color1", "Color 1"], ["color2", "Color 2"]].forEach(function(c){
+                var row = labelled(card, c[1]);
+                colorButton(row, function(){ return colorOf(entry.belt[c[0]], "ffffff"); }, function(v){ entry.belt[c[0]] = v; again(); }, 170).left();
+                row.add().growX();
+            });
+        }else if(isOpen && !info){
             card.add("[lightgray]This kind has no form. Edit it in Explorer with the Code button. It is kept as it is when you save here.").growX().wrap().row();
         }else if(isOpen){
             if(!cloud){
@@ -2074,6 +2486,14 @@ function openPlanetEditor(){
             })).growX().height(48).padTop(6).row();
         }
         section("Surface meshes", surface, false);
+        meshes.button("Add ring, asteroids or moons", Icon.add, run(function(){
+            choose("Add around the planet", Object.keys(BELTS), function(n){
+                var belt = newBelt(n);
+                surface.push(belt);
+                expanded.push(belt);
+                refreshMeshes();
+            });
+        })).growX().height(48).padTop(6).row();
         section("Cloud meshes", clouds, true);
     }
 
@@ -2190,7 +2610,7 @@ Events.on(ClientLoadEvent, cons(function(e){
     var MenuButton = Packages.mindustry.ui.fragments.MenuFragment.MenuButton;
     var tools = new MenuButton("Explorer", Icon.folder, run(openTools));
     var planets = new MenuButton("Planet Mesh Editor", Icon.planet, run(openPlanetEditor));
-    Vars.ui.menufrag.addButton(new MenuButton("Mod Editor", Icon.pencil, run(openTools), tools, planets));
+    Vars.ui.menufrag.addButton(new MenuButton("Mod Editor", Icon.pencil, run(openTools), tools, planets, new MenuButton("Parts/Drawers Editor", Icon.settings, run(openPartsEditor))));
 }));
 
 var open = false;
