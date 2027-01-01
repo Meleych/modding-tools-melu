@@ -319,13 +319,25 @@ function gameFields(folder, type){
     return out;
 }
 
-function choose(title, names, picked, info){
+// "icon" is optional and gives the picture shown next to a name
+function choose(title, names, picked, info, icon){
     var d = new BaseDialog(title), list = new Table();
     function fill(query){
         list.clear();
         names.forEach(function(n){
             if(n.toLowerCase().indexOf(query) < 0) return;
-            list.button(safe(n) + (info ? info(n) : ""), Styles.flatt, run(function(){ d.hide(); picked(n); })).size(Math.min(400, screenW() - 40), 46).row();
+            var text = safe(n) + (info ? info(n) : ""), select = run(function(){ d.hide(); picked(n); });
+            var width = Math.min(400, screenW() - 40);
+            if(!icon){ list.button(text, Styles.flatt, select).size(width, 46).row(); return; }
+            var b = new Button(Styles.flatt);
+            b.left();
+            b.margin(6);
+            b.image(icon(n)).size(36).padRight(10).get().setScaling(Packages.arc.util.Scaling.fit);
+            var label = b.add(text).left().growX().minWidth(0).get();
+            label.setEllipsis(true);
+            label.setAlignment(Align.left);
+            b.clicked(select);
+            list.add(b).size(width, 48).row();
         });
     }
     var search = d.cont.field("", cons(function(q){ fill(String(q).toLowerCase()); })).growX().get();
@@ -1222,6 +1234,23 @@ function showHelp(){
 // a mod created this session isn't in Vars.mods yet, so wrap its folder
 var created = [];
 
+// menu of the editors that open on their own (add new ones to this list)
+function openEditors(){
+    var d = new BaseDialog("Editors");
+    [
+        {name: "Planet Mesh Editor", icon: Icon.planet, open: openPlanetEditor},
+        {name: "Tech Tree Editor", icon: Icon.tree, open: openTechTree},
+        {name: "Bullet / Ammo Editor", icon: Icon.units, open: openBulletEditor},
+        {name: "Sector Editor", icon: Icon.map, open: openSectorEditor},
+        {name: "Unit / Weapon Editor", icon: Icon.units, open: openUnitEditor},
+        {name: "Parts / Drawers Editor", icon: Icon.settings, open: openPartsEditor}
+    ].forEach(function(editor){
+        d.cont.button(editor.name, editor.icon, run(editor.open)).size(Math.min(360, screenW() - 40), 64).pad(4).row();
+    });
+    d.addCloseButton();
+    d.show();
+}
+
 function openTools(){
     var d = new BaseDialog("Modding Tools");
     var wide = screenW() > 760;
@@ -1408,7 +1437,7 @@ function openTools(){
     action(bar, "Reload", Icon.refresh, reloadMods);
     action(bar, "Restart game", Icon.rotate, restartGame);
     if(!wide) bar.row(); // two rows of two on phones
-    action(bar, "Planets", Icon.planet, openPlanetEditor);
+    action(bar, "Editors", Icon.pencil, openEditors);
     action(bar, "Help", Icon.book, showHelp);
 
     var search = new TextField();
@@ -1456,13 +1485,855 @@ function openTools(){
     d.show();
 }
 
+// ---------- tech tree and bullet editors ----------
+
+function contentEntries(mod){
+    var out = [];
+    walk(mod.file.child("content"), []).forEach(function(f){
+        var ext = String(f.extension()), folder = rel(mod, f).split("\\").join("/").split("/")[1];
+        if((ext != "json" && ext != "hjson") || ["blocks", "units", "items", "liquids"].indexOf(folder) < 0) return;
+        try{ out.push({id: String(f.nameWithoutExtension()), file: f, data: parse(f.readString())}); }catch(e){}
+    });
+    return out;
+}
+function saveEntry(entry){
+    entry.file.writeString(JSON.stringify(entry.data, null, 2) + "\n");
+    Vars.ui.showInfoFade("Saved. Restart the game to apply.");
+}
+// "wanted" is optional and hides the mods it returns false for
+function pickMod(then, wanted, none){
+    var list = folderMods();
+    if(wanted) list = list.filter(wanted);
+    var names = list.map(function(m){ return m.title; });
+    if(list.length == 0){ Vars.ui.showInfo(none || "Create a folder mod first."); return; }
+    choose("Choose a mod", names, function(n){ then(list[names.indexOf(n)]); }, null, function(n){ return modIcon(list[names.indexOf(n)]); });
+}
+function modIcon(mod){ return mod.icon != null ? new TextureRegion(mod.icon) : Icon.book; }
+
+// the unit as loaded by the game, or its sprite file if it was added this session
+function unitIcon(mod, id){
+    var unit = Vars.content.unit(mod.name + "-" + id);
+    if(unit != null && Core.atlas.isFound(unit.fullIcon)) return unit.fullIcon;
+    var found = walk(mod.file.child("sprites"), []).filter(function(f){
+        var name = String(f.nameWithoutExtension());
+        return String(f.extension()) == "png" && (name == id || name == mod.name + "-" + id);
+    });
+    if(found.length == 0) return Icon.units;
+    var cached = key(found[0]) + "|" + found[0].lastModified();
+    if(!thumbs[cached]){ try{ thumbs[cached] = new Texture(found[0]); }catch(e){ return Icon.units; } }
+    return new TextureRegion(thumbs[cached]);
+}
+
+function openTechTree(){ pickMod(function(mod){
+    var d = new BaseDialog("Tech Tree (" + safe(mod.title) + ")");
+    var entries = contentEntries(mod), byId = {};
+    entries.forEach(function(e){ byId[e.id] = e; });
+
+    function local(name){ name = String(name); return name.indexOf(mod.name + "-") == 0 ? name.substring(mod.name.length + 1) : name; }
+    function parentOf(e){
+        var r = e.data.research;
+        return !r ? null : local(typeof r == "string" ? r : r.parent);
+    }
+    function costOf(e){ var r = e.data.research; return r && r.requirements ? r.requirements.join(", ") : ""; }
+    function setParent(id, parent){
+        var e = byId[id];
+        // refuse loops: the new parent can't be this node or one of its children
+        for(var p = parent, i = 0; p && i <= entries.length; p = byId[p] ? parentOf(byId[p]) : null, i++){
+            if(p == id){ Vars.ui.showInfo("That would make a loop."); return; }
+        }
+        if(parent == null) delete e.data.research;
+        else{
+            if(typeof e.data.research != "object") e.data.research = {};
+            e.data.research.parent = parent;
+        }
+        saveEntry(e);
+        rebuild();
+    }
+    function editCost(e){
+        if(!parentOf(e)){ Vars.ui.showInfo("Give it a parent first."); return; }
+        Vars.ui.showTextInput("Research cost", "Example: copper/100, lead/50 (empty = default)", 200, costOf(e), cons(function(text){
+            var parts = String(text).split(",").map(function(s){ return s.trim(); }).filter(function(s){ return s != ""; });
+            if(!parts.every(isStack)){ Vars.ui.showInfo("Write each cost as item/amount."); return; }
+            if(typeof e.data.research != "object") e.data.research = {parent: parentOf(e)};
+            if(parts.length) e.data.research.requirements = parts; else delete e.data.research.requirements;
+            saveEntry(e);
+            rebuild();
+        }));
+    }
+    var pos = {}, view, zoom = 1, panX = 0, panY = null;
+    var held = null, moved = false, sx = 0, sy = 0, mx = 0, my = 0;
+
+    function content(id){
+        var c = Vars.content, full = byId[id] ? mod.name + "-" + id : id;
+        return c.block(full) || c.unit(full) || c.item(full) || c.liquid(full);
+    }
+    // lays the tree out bottom-up: children sit above their parent, parents are centered
+    function rebuild(){
+        pos = {};
+        var kids = {}, roots = [], next = 0;
+        entries.forEach(function(e){
+            var p = parentOf(e);
+            if(!p){ roots.push(e.id); return; }
+            if(!kids["$" + p]){ kids["$" + p] = []; if(!byId[p]) roots.push(p); }
+            kids["$" + p].push(e.id);
+        });
+        function place(id, depth){
+            if(pos[id]) return pos[id].x;
+            var node = pos[id] = {x: 0, y: depth * 130, parent: null}, xs = [];
+            (kids["$" + id] || []).forEach(function(k){ xs.push(place(k, depth + 1)); pos[k].parent = id; });
+            if(xs.length == 0){ node.x = next; next += 100; }
+            else node.x = (xs[0] + xs[xs.length - 1]) / 2;
+            return node.x;
+        }
+        roots.forEach(function(id){ place(id, 0); next += 40; });
+        for(var id in pos) pos[id].x -= (next - 140) / 2;
+    }
+    function screenX(x){ return view.x + view.getWidth() / 2 + panX + x * zoom; }
+    function screenY(y){ return view.y + panY + y * zoom; }
+    // x and y are relative to the view
+    function nodeAt(x, y){
+        for(var id in pos){
+            if(Math.abs(screenX(pos[id].x) - view.x - x) < 32 * zoom && Math.abs(screenY(pos[id].y) - view.y - y) < 32 * zoom) return id;
+        }
+        return null;
+    }
+    function zoomBy(f){ zoom = Math.max(0.35, Math.min(2.5, zoom * f)); }
+    function nodeMenu(id){
+        var e = byId[id];
+        if(!e) return;
+        var cost = "Set cost", move = "Change parent";
+        choose(id + (costOf(e) == "" ? "" : ": " + costOf(e)), [cost, move], function(n){
+            if(n == cost){ editCost(e); return; }
+            var names = entries.map(function(o){ return o.id; }), none = "(none)";
+            Vars.content.blocks().each(cons(function(b){ if(b.minfo.mod == null && b.techNode != null) names.push(String(b.name)); }));
+            choose("Parent of " + id, [none].concat(names), function(p){ setParent(id, p == none ? null : p); });
+        });
+    }
+
+    view = extend(Element, {draw: function(){
+        if(panY == null) panY = 70;
+        drawSchematicBg(view);
+        if(!view.clipBegin(view.x, view.y, view.getWidth(), view.getHeight())) return;
+        var dragging = held != null && moved, size = 64 * zoom;
+        function at(id){
+            return dragging && id == held ? {x: view.x + mx, y: view.y + my} : {x: screenX(pos[id].x), y: screenY(pos[id].y)};
+        }
+        Lines.stroke(4 * zoom);
+        for(var id in pos){
+            if(!pos[id].parent) continue;
+            var a = at(id), b = at(pos[id].parent);
+            Draw.color(byId[id] ? Pal.accent : Pal.gray);
+            Lines.line(a.x, a.y, b.x, b.y);
+        }
+        var target = dragging ? nodeAt(mx, my) : null;
+        for(var n in pos){
+            var p = at(n), c = content(n);
+            Draw.color(Color.white);
+            Tex.button.draw(p.x - size / 2, p.y - size / 2, size, size);
+            if(n == target && n != held){
+                Draw.color(Pal.accent); Lines.stroke(3);
+                Lines.rect(p.x - size / 2 - 3, p.y - size / 2 - 3, size + 6, size + 6);
+            }
+            Draw.color(byId[n] ? Color.white : Color.gray);
+            if(c != null) Draw.rect(c.uiIcon, p.x, p.y, size * 0.65, size * 0.65);
+            Fonts.outline.draw(safe(n), p.x, p.y - size / 2 - 3, byId[n] ? Pal.accent : Color.lightGray, 0.6 * zoom, false, Align.center);
+        }
+        Draw.reset();
+        view.clipEnd();
+    }});
+
+    view.addListener(extend(InputListener, {
+        touchDown: function(event, x, y, pointer, button){
+            if(pointer != 0) return false;
+            Core.scene.setScrollFocus(view);
+            held = nodeAt(x, y); moved = false;
+            sx = mx = x; sy = my = y;
+            return true;
+        },
+        touchDragged: function(event, x, y, pointer){
+            if(Math.abs(x - sx) + Math.abs(y - sy) > 8) moved = true;
+            if(moved && (held == null || !byId[held])){ panX += x - mx; panY += y - my; }
+            mx = x; my = y;
+        },
+        touchUp: function(event, x, y, pointer, button){
+            var id = held, target = nodeAt(x, y);
+            held = null;
+            if(id == null || !byId[id]) return;
+            if(!moved) Core.app.post(run(function(){ nodeMenu(id); }));
+            else if(target != null && target != id) Core.app.post(run(function(){ setParent(id, target); }));
+        },
+        enter: function(event, x, y, pointer, fromActor){ Core.scene.setScrollFocus(view); },
+        scrolled: function(event, x, y, amountX, amountY){ zoomBy(amountY > 0 ? 1 / 1.15 : 1.15); return true; }
+    }));
+
+    d.cont.add(view).grow();
+    d.addCloseButton();
+    d.buttons.button("-", run(function(){ zoomBy(1 / 1.25); })).size(60, 64);
+    d.buttons.button("+", run(function(){ zoomBy(1.25); })).size(60, 64);
+    rebuild();
+    d.show();
+}); }
+
+// the tiled grid the game shows behind schematics
+function drawSchematicBg(el){
+    var tex = Core.assets.get("sprites/schematic-background.png", Packages.arc.graphics.Texture);
+    var region = new TextureRegion(tex), tile = Scl.scl(tex.width);
+    tex.setWrap(Packages.arc.graphics.Texture.TextureWrap.repeat);
+    region.setU2(el.getWidth() / tile);
+    region.setV2(el.getHeight() / tile);
+    Draw.color(Color.white);
+    Draw.rect(region, el.x + el.getWidth() / 2, el.y + el.getHeight() / 2, el.getWidth(), el.getHeight());
+}
+
+// every bullet in the mod: turret ammo, shootType and weapon bullets
+function findBullets(mod){
+    var out = [];
+    contentEntries(mod).forEach(function(e){
+        function add(label, b, holder){ if(b && typeof b == "object") out.push({name: e.id + ": " + label, entry: e, bullet: b, holder: holder || e.data}); }
+        for(var ammo in (e.data.ammoTypes || {})) add(ammo, e.data.ammoTypes[ammo]);
+        add("shootType", e.data.shootType);
+        listOf(e.data.weapons).forEach(function(w, i){ add("weapon " + (i + 1), w.bullet, w); });
+    });
+    return out;
+}
+
+function openBulletEditor(){ pickMod(function(mod){
+    var bullets = findBullets(mod), names = bullets.map(function(b){ return b.name; });
+    if(bullets.length == 0){ Vars.ui.showInfo("No bullets found. Add ammoTypes to a turret or a weapon to a unit first."); return; }
+    choose("Choose a bullet", names, function(n){ var chosen = bullets[names.indexOf(n)]; chosen.modName = mod.name; editBullet(chosen); });
+}); }
+
+function editBullet(found){
+    var d = new BaseDialog(safe(found.name)), b = found.bullet, form = new Table();
+    var section;
+    function heading(title){
+        section = new Table(Styles.grayPanel);
+        section.margin(10);
+        section.add("[accent]" + title).colspan(2).left().padBottom(6).row();
+        form.add(section).growX().top().pad(4);
+        if(++cards % (screenW() > 700 ? 2 : 1) == 0) form.row();
+    }
+    var cards = 0;
+    function field(obj, k, label, def){
+        section.add(label).left().growX().padRight(8);
+        section.field(String(num(obj(false), k, def)), cons(function(text){
+            var v = Number(String(text));
+            if(String(text) != "" && isFinite(v) && v >= 0) obj(true)[k] = v;
+        })).width(90).row();
+    }
+    function main(){ return b; }
+    function frag(write){
+        if(write && !b.fragBullet) b.fragBullet = {type: "BasicBulletType"};
+        return b.fragBullet || {};
+    }
+    function gun(){ return found.holder; }
+    heading("Firing");
+    field(gun, "reload", "Reload (ticks)", 30);
+    field(gun, "recoil", "Recoil", 1);
+    heading("Bullet");
+    field(main, "damage", "Damage", 1);
+    field(main, "speed", "Speed", 1);
+    field(main, "lifetime", "Lifetime (ticks)", 40);
+    heading("Fragments");
+    field(main, "fragBullets", "Count", 0);
+    field(frag, "damage", "Fragment damage", 1);
+    field(frag, "speed", "Fragment speed", 1);
+    field(frag, "lifetime", "Fragment lifetime", 20);
+    heading("Lightning");
+    field(main, "lightning", "Bolts", 0);
+    field(main, "lightningDamage", "Lightning damage", 1);
+    field(main, "lightningLength", "Lightning length", 5);
+
+    var start = Time.time, view;
+    var id = found.entry.id, full = found.modName + "-" + id;
+    var block = Vars.content.block(full), unit = Vars.content.unit(full);
+
+    // the bullet and weapons the game actually loaded, which carry all the type defaults
+    var label = String(found.name).substring(id.length + 2), guns = [], live = null;
+    if(unit != null){
+        var wanted = String(found.holder.name || "");
+        unit.weapons.each(cons(function(w){
+            var n = String(w.name);
+            if(n == wanted || n == found.modName + "-" + wanted) guns.push(w);
+        }));
+        if(guns.length) live = guns[0].bullet;
+    }else if(block != null){
+        if(label == "shootType") live = block.shootType;
+        else if(block.ammoTypes != null){
+            var ammo = Vars.content.item(found.modName + "-" + label) || Vars.content.item(label) ||
+                Vars.content.liquid(found.modName + "-" + label) || Vars.content.liquid(label);
+            if(ammo != null) live = block.ammoTypes.get(ammo);
+        }
+    }
+    // a value typed in the file wins over the loaded one
+    function val(t, L, key, def){
+        if(t[key] !== undefined) return Number(t[key]);
+        return L != null && L[key] !== undefined ? Number(L[key]) : def;
+    }
+    function col(t, L, key, def){
+        if(t[key] !== undefined) return colorOf(t[key], def);
+        return L != null && L[key] ? L[key] : Color.valueOf(def);
+    }
+    // flies the bullet tick by tick, with the game's drag and weaving
+    function path(t, L, x, y, angle, ticks, side){
+        var speed = val(t, L, "speed", 1), drag = val(t, L, "drag", 0);
+        var mag = val(t, L, "weaveMag", 0), scale = val(t, L, "weaveScale", 1) || 1;
+        var points = [{x: x, y: y, a: angle}];
+        for(var i = 0; i < Math.min(600, ticks); i++){
+            if(mag) angle += Math.sin((i + Math.PI * scale / 2) / scale) * mag * side;
+            x += Math.cos(angle * Math.PI / 180) * speed;
+            y += Math.sin(angle * Math.PI / 180) * speed;
+            speed *= Math.max(0, 1 - drag);
+            points.push({x: x, y: y, a: angle});
+        }
+        return points;
+    }
+    // trail and sprite of one bullet; ox and oy are the screen position of the world origin
+    function bullet(t, L, points, fin, ox, oy, s){
+        var last = points[points.length - 1], px = ox + last.x * s, py = oy + last.y * s;
+        var length = Math.min(points.length - 1, val(t, L, "trailLength", 0)), width = val(t, L, "trailWidth", 2);
+        Draw.color(col(t, L, "trailColor", "f9c27a"));
+        for(var i = 0; i < length; i++){
+            var from = points[points.length - 1 - i], to = points[points.length - 2 - i];
+            Lines.stroke(width * 2 * (1 - i / length) * s);
+            Lines.line(ox + from.x * s, oy + from.y * s, ox + to.x * s, oy + to.y * s);
+        }
+        var kind = String(t.type || "");
+        var name = String(t.sprite || (L != null && L.sprite) || (kind.indexOf("Missile") == 0 ? "missile" : kind.indexOf("Artillery") == 0 ? "shell" : "bullet"));
+        if(Core.atlas.isFound(Core.atlas.find(found.modName + "-" + name))) name = found.modName + "-" + name;
+        var front = Core.atlas.find(name), back = Core.atlas.find(name + "-back");
+        var w = val(t, L, "width", 5) * s, h = val(t, L, "height", 7) * s * (1 - val(t, L, "shrinkY", 0.5) * fin);
+        w *= 1 - val(t, L, "shrinkX", 0) * fin;
+        var turn = last.a - 90 + val(t, L, "spin", 0) * fin * val(t, L, "lifetime", 40);
+        if(Core.atlas.isFound(back)){ Draw.color(col(t, L, "backColor", "f9c27a")); Draw.rect(back, px, py, w, h, turn); }
+        if(Core.atlas.isFound(front)){ Draw.color(col(t, L, "frontColor", "fff8e8")); Draw.rect(front, px, py, w, h, turn); }
+    }
+    // barrel tips, measured with the shooter facing right
+    function muzzles(){
+        if(guns.length) return guns.map(function(w){
+            var tip = spin(w.shootX, w.shootY, w.baseRotation);
+            return {x: w.y + tip.y, y: -(w.x + tip.x), a: w.baseRotation};
+        });
+        if(block == null) return [{x: 4, y: 0}];
+        var forward = Number(block.shootY);
+        return [{x: isFinite(forward) ? forward : block.size * 4, y: -(Number(block.shootX) || 0)}];
+    }
+    // draws the turret or unit; "kick" goes 1 to 0 after a shot, "charge" is reload progress
+    function shooter(x, y, s, kick, charge){
+        function part(region, px, py, angle, flip){
+            if(region != null && Core.atlas.isFound(region)) Draw.rect(region, px, py, region.width / 4 * s * (flip ? -1 : 1), region.height / 4 * s, angle);
+        }
+        var kicked = Math.pow(kick, 1.8), back = kicked * num(found.holder, "recoil", 1) * s;
+        Draw.color(Color.white);
+        if(unit != null){
+            function mounts(under){
+                guns.forEach(function(w){
+                    if((w.layerOffset < 0) != under) return;
+                    var pushed = spin(back, 0, w.baseRotation);
+                    part(w.region, x + w.y * s - pushed.x, y - w.x * s - pushed.y, -90 + w.baseRotation, w.flipSprite);
+                });
+            }
+            mounts(true);
+            // the plain body, so that weapons under it stay hidden
+            part(Core.atlas.isFound(unit.region) ? unit.region : unit.fullIcon, x, y, -90);
+            mounts(false);
+            return;
+        }
+        if(block == null) return;
+        var drawer = found.entry.data.drawer || {}, parts = listOf(drawer.parts);
+        function moving(under){
+            parts.forEach(function(p){
+                if(!!p.under != under || (p.type && p.type != "RegionPart")) return;
+                var how = String(p.progress || "warmup").toLowerCase();
+                var amount = how == "recoil" || how == "heat" ? kick : how == "reload" ? 1 - charge : how == "charge" ? charge : 1;
+                (p.mirror ? [1, -1] : [1]).forEach(function(side){
+                    var suffix = String(p.suffix || "") + (p.mirror ? (side > 0 ? "-r" : "-l") : "");
+                    var across = (num(p, "x", 0) + num(p, "moveX", 0) * amount) * side;
+                    var forward = num(p, "y", 0) + num(p, "moveY", 0) * amount;
+                    part(Core.atlas.find(full + suffix), x - back + forward * s, y - across * s,
+                        -90 + (num(p, "rotation", 0) + num(p, "moveRot", 0) * amount) * side);
+                });
+            });
+        }
+        part(Core.atlas.find("block-" + block.size), x, y, 0);
+        moving(true);
+        var head = block.region != null && Core.atlas.isFound(block.region);
+        part(head ? block.region : block.fullIcon, x - back, y, -90);
+        moving(false);
+    }
+
+    view = extend(Element, {draw: function(){
+        var f = b.fragBullet || {}, F = live != null ? live.fragBullet : null;
+        var life = Math.max(1, val(b, live, "lifetime", 40)), fLife = Math.max(1, val(f, F, "lifetime", 20));
+        var count = Math.min(60, val(b, live, "fragBullets", 0));
+        var bolts = Math.min(30, val(b, live, "lightning", 0)), length = Math.min(50, val(b, live, "lightningLength", 5));
+        var kind = String(b.type || ""), laser = kind.indexOf("Laser") == 0 && kind != "LaserBoltBulletType";
+        var flight = path(b, live, 0, 0, 0, life, 1), far = laser ? val(b, live, "length", 160) : flight[flight.length - 1].x;
+        var reach = Math.max(count > 0 ? val(f, F, "speed", 1) * fLife : 0, bolts > 0 ? length * 6 : 0, 24);
+        var size = unit != null ? unit.hitSize : block != null ? block.size * 8 : 8, tips = muzzles();
+        var s = Math.min(view.getWidth() / (far + reach + size * 2), view.getHeight() / (2 * Math.max(reach, size) + 8), 8);
+        var x = view.x + size * s, y = view.y + view.getHeight() / 2;
+        var reload = Math.max(1, num(found.holder, "reload", 30)), time = Time.time - start, since = time % reload;
+
+        drawSchematicBg(view);
+        if(!view.clipBegin(view.x, view.y, view.getWidth(), view.getHeight())) return;
+        shooter(x, y, s, Math.max(0, 1 - since / reload), since / reload);
+        Draw.color(Color.scarlet); Lines.stroke(2);
+        var mark = x + (tips[0].x + far) * s;
+        Lines.line(mark, view.y + 24, mark, view.y + view.getHeight() - 8);
+        Draw.color(Color.darkGray); Fill.crect(view.x + 8, view.y + 8, view.getWidth() - 16, 8);
+        Draw.color(Pal.accent); Fill.crect(view.x + 8, view.y + 8, (view.getWidth() - 16) * since / reload, 8);
+
+        var tail = life + Math.max(count > 0 ? fLife : 0, 15), number = Math.floor(time / reload);
+        for(var shot = 0; shot < 30 && since + shot * reload <= Math.min(time, tail); shot++){
+            var t = since + shot * reload, after = t - life;
+            var side = val(b, live, "weaveRandom", 0) && (number - shot) % 2 ? -1 : 1;
+            tips.forEach(function(tip){
+                var tx = x + tip.x * s, ty = y + tip.y * s, aim = tip.a || 0;
+                if(laser){
+                    if(after >= 0) return;
+                    var colors = b.colors ? b.colors.map(function(c){ return colorOf(c, "ffffff"); }) :
+                        live != null && live.colors ? [live.colors[0], live.colors[1], live.colors[2]] : [Color.sky, Color.white];
+                    colors.forEach(function(color, c){
+                        Draw.color(color);
+                        Lines.stroke(val(b, live, "width", 15) * (1 - t / life) * s * (1 - c * 0.3));
+                        var reachEnd = spin(far * s, 0, aim);
+                        Lines.line(tx, ty, tx + reachEnd.x, ty + reachEnd.y);
+                    });
+                    return;
+                }
+                if(after < 0){
+                    bullet(b, live, path(b, live, 0, 0, aim, t, side), t / life, tx, ty, s);
+                    return;
+                }
+                var end = path(b, live, 0, 0, aim, life, side), hit = end[end.length - 1];
+                if(after < fLife){
+                    for(var i = 0; i < count; i++){
+                        bullet(f, F, path(f, F, hit.x, hit.y, (i * 137.5) % 360, after, 1), after / fLife, tx, ty, s);
+                    }
+                }
+                if(after < 15){
+                    Draw.color(col(b, live, "lightningColor", "a9d8ff")); Lines.stroke(1.2 * s);
+                    var ex = tx + hit.x * s, ey = ty + hit.y * s;
+                    for(var j = 0; j < bolts; j++){
+                        var dir = j * 2 * Math.PI / bolts, px = ex, py = ey;
+                        for(var k = 1; k <= length; k++){
+                            var bend = Math.sin(k * 12.9 + j * 7.7) * 3;
+                            var nx = ex + (Math.cos(dir) * k * 6 - Math.sin(dir) * bend) * s;
+                            var ny = ey + (Math.sin(dir) * k * 6 + Math.cos(dir) * bend) * s;
+                            Lines.line(px, py, nx, ny); px = nx; py = ny;
+                        }
+                    }
+                }
+            });
+        }
+        Draw.reset();
+        view.clipEnd();
+    }});
+
+    var width = Math.min(700, screenW() - 30);
+    d.cont.add(view).size(width, 220).row();
+    d.cont.label(prov(function(){
+        var life = num(b, "lifetime", 40), reload = Math.max(1, num(found.holder, "reload", 30));
+        return "Lifetime [accent]" + (life / 60).toFixed(2) + "s[]   Range [accent]" + (num(b, "speed", 1) * life / 8).toFixed(1) +
+            " tiles[]   Shots/s [accent]" + (60 / reload).toFixed(2);
+    })).pad(6).row();
+    d.cont.pane(form).width(width).grow();
+    d.buttons.button("Back", Icon.left, run(function(){ d.hide(); })).size(150, 60);
+    d.buttons.button("Save", Icon.save, run(function(){ saveEntry(found.entry); })).size(150, 60);
+    d.show();
+}
+
+// ---------- sector editor ----------
+
+function openSectorEditor(){ pickMod(function(mod){
+    var planets = [], names = [];
+    Vars.content.planets().each(cons(function(p){
+        if(String(p.name).indexOf(mod.name + "-") == 0 && p.sectors.size > 0){ planets.push(p); names.push(String(p.name)); }
+    }));
+    if(planets.length == 0){ Vars.ui.showInfo("No loaded planet with sectors in this mod. Set sectorSize on the planet, then restart."); return; }
+    choose("Choose a planet", names, function(n){ sectorDialog(mod, planets[names.indexOf(n)]); });
+}); }
+
+function sectorDialog(mod, planet){
+    var planetName = String(planet.name), dir = mod.file.child("content/sectors"), list = [];
+    function full(id){ return mod.name + "-" + id; }
+    walk(dir, []).forEach(function(f){
+        try{
+            var data = parse(f.readString()), p = String(data.planet);
+            if(p == planetName || full(p) == planetName) list.push({id: String(f.nameWithoutExtension()), file: f, data: data});
+        }catch(e){}
+    });
+    // unlock order: how many of these sectors come before this one
+    function depth(s){
+        var n = 0;
+        while(s && n <= list.length){
+            var r = s.data.research, parent = !r ? "" : String(typeof r == "string" ? r : r.parent);
+            s = list.filter(function(o){ return parent == o.id || parent == full(o.id); })[0];
+            n++;
+        }
+        return n;
+    }
+    list.sort(function(a, b){ return depth(a) - depth(b); });
+
+    function write(s){ s.file.writeString(JSON.stringify(s.data, null, 2) + "\n"); }
+    // rewrites the chain: each sector needs the one before it to be captured
+    function relink(){
+        list.forEach(function(s, i){
+            var old = typeof s.data.research == "object" ? s.data.research : {};
+            if(i == 0){
+                s.data.alwaysUnlocked = true;
+                s.data.research = {root: true, planet: planetName};
+            }else{
+                delete s.data.alwaysUnlocked;
+                s.data.research = {parent: list[i - 1].id, objectives: [{type: "SectorComplete", preset: list[i - 1].id}]};
+                if(old.requirements) s.data.research.requirements = old.requirements;
+            }
+            write(s);
+        });
+    }
+
+    var d = new BaseDialog("Sectors of " + safe(planetName)), view, yaw = 0, pitch = 0, selected = null;
+    var lastX = 0, lastY = 0, travel = 0;
+
+    function project(v){
+        var x = v.x * Math.cos(yaw) + v.z * Math.sin(yaw), z = v.z * Math.cos(yaw) - v.x * Math.sin(yaw);
+        var y = v.y * Math.cos(pitch) - z * Math.sin(pitch);
+        z = v.y * Math.sin(pitch) + z * Math.cos(pitch);
+        var len = Math.sqrt(x * x + y * y + z * z), r = Math.min(view.getWidth(), view.getHeight()) * 0.45;
+        return {x: view.getWidth() / 2 + x / len * r, y: view.getHeight() / 2 + y / len * r, z: z / len};
+    }
+    function presetAt(index){ return list.filter(function(s){ return Number(s.data.sector) == index; })[0]; }
+
+    view = extend(Element, {draw: function(){
+        for(var i = 0; i < planet.sectors.size; i++){
+            var tile = planet.sectors.get(i).tile, c = project(tile.v);
+            if(c.z <= 0.05) continue;
+            var s = presetAt(i);
+            Draw.color(s ? (s == selected ? Color.white : Pal.accent) : Pal.gray);
+            Lines.stroke(s ? 4 : 1.5);
+            for(var j = 0; j < tile.corners.length; j++){
+                var a = project(tile.corners[j].v), b = project(tile.corners[(j + 1) % tile.corners.length].v);
+                Lines.line(view.x + a.x, view.y + a.y, view.x + b.x, view.y + b.y);
+            }
+            if(s) Fonts.outline.draw((list.indexOf(s) + 1) + ". " + safe(s.id), view.x + c.x, view.y + c.y, Color.white, 0.6, false, Align.center);
+        }
+        Draw.reset();
+    }});
+
+    function create(index){
+        Vars.ui.showTextInput("New sector", "Name (lowercase, digits, -)", 40, "", cons(function(text){
+            var id = String(text).trim();
+            if(!isModName(id) || dir.child(id + ".json").exists()){ Vars.ui.showInfo("Use a new lowercase name."); return; }
+            var s = {id: id, file: dir.child(id + ".json"), data: {planet: planetName, sector: index, difficulty: 1, captureWave: 20}};
+            list.push(s);
+            selected = s;
+            relink();
+        }));
+    }
+    function tap(x, y){
+        var best = -1, dist = 1e9;
+        for(var i = 0; i < planet.sectors.size; i++){
+            var c = project(planet.sectors.get(i).tile.v), q = (c.x - x) * (c.x - x) + (c.y - y) * (c.y - y);
+            if(c.z > 0.05 && q < dist){ best = i; dist = q; }
+        }
+        if(best < 0 || Math.sqrt(dist) > 60) return;
+        var here = presetAt(best);
+        if(here){ selected = here; return; }
+        if(!selected){ create(best); return; }
+        var move = "Move " + selected.id + " here", add = "New sector here";
+        choose("Sector " + best, [move, add], function(n){
+            if(n == add) create(best);
+            else{ selected.data.sector = best; write(selected); }
+        });
+    }
+
+    view.addListener(extend(InputListener, {
+        touchDown: function(event, x, y, pointer, button){
+            if(pointer != 0) return false;
+            lastX = x; lastY = y; travel = 0;
+            return true;
+        },
+        touchDragged: function(event, x, y, pointer){
+            travel += Math.abs(x - lastX) + Math.abs(y - lastY);
+            yaw += (x - lastX) * 0.01;
+            pitch = Math.max(-1.5, Math.min(1.5, pitch - (y - lastY) * 0.01));
+            lastX = x; lastY = y;
+        },
+        touchUp: function(event, x, y, pointer, button){
+            if(travel < 10) Core.app.post(run(function(){ tap(x, y); }));
+        }
+    }));
+
+    function shift(by){
+        var i = list.indexOf(selected), j = i + by;
+        if(i < 0 || j < 0 || j >= list.length) return;
+        list[i] = list[j];
+        list[j] = selected;
+        relink();
+    }
+    function importMap(){
+        if(!selected){ Vars.ui.showInfo("Select a sector first."); return; }
+        var id = selected.id;
+        try{
+            var types = java.lang.reflect.Array.newInstance(java.lang.String, 1);
+            types[0] = "msav";
+            Packages.mindustry.ui.FileChooser.open(types).submit(cons(function(f){
+                f.copyTo(mod.file.child("maps/" + id + ".msav"));
+                Vars.ui.showInfoFade("Map added for " + id);
+            }));
+        }catch(e){ Vars.ui.showErrorMessage("Couldn't open the file picker: " + e); }
+    }
+
+    d.cont.add("Tap a hex to place or select. Drag to rotate. Numbers are the unlock order.").wrap().width(Math.min(600, screenW() - 30)).row();
+    d.cont.add(view).grow().row();
+    var bar = new Table(), w = Math.min(160, (screenW() - 30) / 3);
+    bar.button("Earlier", Icon.up, run(function(){ shift(-1); })).size(w, 54);
+    bar.button("Later", Icon.down, run(function(){ shift(1); })).size(w, 54);
+    bar.button("Map", Icon.map, run(importMap)).size(w, 54);
+    d.cont.add(bar);
+    d.addCloseButton();
+    d.show();
+}
+
+// ---------- unit and weapon editor ----------
+
+// turns a point counter-clockwise by "deg" degrees
+function spin(x, y, deg){
+    var c = Math.cos(deg * Math.PI / 180), q = Math.sin(deg * Math.PI / 180);
+    return {x: x * c - y * q, y: x * q + y * c};
+}
+
+function unitEntries(mod){
+    return contentEntries(mod).filter(function(e){ return rel(mod, e.file).split("\\").join("/").indexOf("content/units/") == 0; });
+}
+
+function openUnitEditor(){ pickMod(function(mod){
+    var units = unitEntries(mod), names = units.map(function(e){ return e.id; });
+    choose("Choose a unit", names, function(n){ unitDialog(mod, units[names.indexOf(n)]); }, null, function(n){ return unitIcon(mod, n); });
+}, function(mod){ return unitEntries(mod).length > 0; }, "None of your folder mods have units in content/units."); }
+
+function unitDialog(mod, entry){
+    var data = entry.data, full = mod.name + "-" + entry.id, loaded = Vars.content.unit(full);
+    var weapons = data.weapons ? listOf(data.weapons) : [];
+    var size = num(data, "engineSize", 2.5);
+    var engines = data.engines ? listOf(data.engines) : size > 0 ? [{x: 0, y: -num(data, "engineOffset", 5), radius: size, rotation: -90}] : [];
+    var enginesChanged = false, selected = null, grabbed = null, view;
+    var d = new BaseDialog(safe(entry.id)), info = new Table();
+
+    function sprite(name){
+        var own = Core.atlas.find(mod.name + "-" + name);
+        return Core.atlas.isFound(own) ? own : Core.atlas.find(String(name));
+    }
+    function scale(){ return Math.min(view.getWidth(), view.getHeight()) / (Math.max(8, loaded != null ? loaded.hitSize : num(data, "hitSize", 12)) * 3); }
+    // every draggable point, in world units
+    function handles(){
+        var out = [];
+        engines.forEach(function(e){ out.push({item: e, type: "engine", x: num(e, "x", 0), y: num(e, "y", 0), side: 1}); });
+        weapons.forEach(function(w){
+            (w.mirror === false ? [1] : [1, -1]).forEach(function(side){
+                var x = num(w, "x", 5) * side, y = num(w, "y", 0);
+                out.push({item: w, type: "weapon", x: x, y: y, side: side});
+                if(w == selected){
+                    var tip = spin(num(w, "shootX", 0) * side, num(w, "shootY", 3), num(w, "baseRotation", 0) * side);
+                    out.push({item: w, type: "muzzle", x: x + tip.x, y: y + tip.y, side: side});
+                }
+            });
+        });
+        return out;
+    }
+    // undo history: one snapshot per finished change
+    var history = [], at = -1;
+    function snapshot(){ return JSON.stringify({w: weapons, e: engines, c: enginesChanged}); }
+    function commit(){
+        var now = snapshot();
+        if(now == history[at]) return;
+        history.length = at + 1;
+        history.push(now);
+        at++;
+    }
+    function step(by){
+        commit();
+        if(at + by < 0 || at + by >= history.length) return;
+        at += by;
+        var state = JSON.parse(history[at]);
+        weapons.length = 0;
+        state.w.forEach(function(w){ weapons.push(w); });
+        engines.length = 0;
+        state.e.forEach(function(e){ engines.push(e); });
+        enginesChanged = state.c;
+        selected = null;
+        grabbed = null;
+        describe();
+    }
+    function describe(){
+        info.clear();
+        if(selected == null){ info.add("Tap a weapon or engine to select it.").pad(8); return; }
+        var engine = engines.indexOf(selected) >= 0;
+        info.add((engine ? "Engine" : "Weapon " + safe(selected.name || "")) + "  [lightgray]x " + num(selected, "x", engine ? 0 : 5) + ", y " + num(selected, "y", 0)).growX().left().pad(8);
+        info.button("Edit", Icon.pencil, run(editSelected)).size(120, 50);
+        info.button("Remove", Icon.trash, run(function(){
+            var list = engine ? engines : weapons;
+            list.splice(list.indexOf(selected), 1);
+            if(engine) enginesChanged = true;
+            selected = null;
+            commit();
+            describe();
+        })).size(140, 50);
+    }
+    function editSelected(){
+        var item = selected, engine = engines.indexOf(item) >= 0;
+        var e = new BaseDialog(engine ? "Edit engine" : "Edit weapon"), form = new Table();
+        function field(key, def){
+            form.add(key).left().padRight(10);
+            form.field(String(num(item, key, def)), cons(function(text){
+                var v = Number(String(text));
+                if(String(text) != "" && isFinite(v)){ item[key] = v; if(engine) enginesChanged = true; }
+            })).width(140).row();
+        }
+        if(engine){
+            field("x", 0); field("y", 0); field("radius", 2.5); field("rotation", -90);
+        }else{
+            field("x", 5); field("y", 0); field("shootX", 0); field("shootY", 3); field("reload", 30); field("recoil", 1.5); field("baseRotation", 0); field("layerOffset", 0);
+            form.check("Mirror", item.mirror !== false, new Packages.arc.func.Boolc({get: function(on){ item.mirror = on; }})).colspan(2).left().row();
+            form.button("Choose sprite", run(function(){
+                var names = [];
+                Vars.content.units().each(cons(function(u){
+                    u.weapons.each(cons(function(w){ var n = String(w.name); if(n != "" && names.indexOf(n) < 0 && Core.atlas.isFound(w.region)) names.push(n); }));
+                }));
+                choose("Weapon sprite", names, function(n){ item.name = n; describe(); });
+            })).colspan(2).size(220, 50).row();
+            form.button("Edit bullet", run(function(){
+                if(typeof item.bullet != "object") item.bullet = {type: "BasicBulletType", damage: 10, speed: 5, lifetime: 40};
+                e.hide();
+                data.weapons = weapons;
+                editBullet({name: entry.id + ": weapon", entry: entry, bullet: item.bullet, holder: item, modName: mod.name});
+            })).colspan(2).size(220, 50).row();
+        }
+        e.cont.pane(form).grow();
+        e.addCloseButton();
+        e.hidden(run(function(){ commit(); describe(); }));
+        e.show();
+    }
+
+    view = extend(Element, {draw: function(){
+        var s = scale(), cx = view.x + view.getWidth() / 2, cy = view.y + view.getHeight() / 2;
+        function part(region, x, y, flip, angle){
+            if(Core.atlas.isFound(region)) Draw.rect(region, cx + x * s, cy + y * s, region.width / 4 * s * (flip ? -1 : 1), region.height / 4 * s, angle || 0);
+        }
+        function guns(under){
+            Draw.color(Color.white);
+            weapons.forEach(function(w){
+                if((num(w, "layerOffset", 0) < 0) != under) return;
+                (w.mirror === false ? [1] : [1, -1]).forEach(function(side){
+                    part(sprite(w.name || ""), num(w, "x", 5) * side, num(w, "y", 0), side < 0, num(w, "baseRotation", 0) * side);
+                });
+            });
+        }
+        drawSchematicBg(view);
+        if(!view.clipBegin(view.x, view.y, view.getWidth(), view.getHeight())) return;
+        // engines as the game draws them: a pulsing team-colored flame with a smaller core
+        var outer = data.engineColor ? colorOf(data.engineColor, "ffd37f") : loaded != null && loaded.engineColor != null ? loaded.engineColor : Team.sharded.color;
+        var inner = colorOf(data.engineColorInner, "ffffff");
+        engines.forEach(function(e){
+            var radius = num(e, "radius", 2.5);
+            var pulse = radius + Mathf.absin(Time.globalTime, 2, radius / 4);
+            var ex = cx + num(e, "x", 0) * s, ey = cy + num(e, "y", 0) * s;
+            var toCore = spin(-s, 0, num(e, "rotation", -90)); // the core sits 1 unit toward the front
+            Draw.color(outer);
+            Fill.circle(ex, ey, pulse * s);
+            Draw.color(inner);
+            Fill.circle(ex + toCore.x, ey + toCore.y, pulse / 2 * s);
+        });
+        guns(true);
+        Draw.color(Color.white);
+        part(sprite(entry.id), 0, 0, false);
+        guns(false);
+        handles().forEach(function(h){
+            // engines only get a ring while selected, so they look like in game
+            if(h.type == "engine" && h.item != selected) return;
+            Draw.color(h.item == selected ? Color.white : Pal.accent);
+            if(h.type == "muzzle") Draw.color(Color.scarlet);
+            Lines.stroke(3);
+            Lines.circle(cx + h.x * s, cy + h.y * s, h.type == "muzzle" ? 7 : 11);
+        });
+        Draw.reset();
+        view.clipEnd();
+    }});
+
+    view.addListener(extend(InputListener, {
+        touchDown: function(event, x, y, pointer, button){
+            if(pointer != 0) return false;
+            var s = scale(), best = 24;
+            grabbed = null;
+            handles().forEach(function(h){
+                var dx = view.getWidth() / 2 + h.x * s - x, dy = view.getHeight() / 2 + h.y * s - y;
+                var far = Math.sqrt(dx * dx + dy * dy);
+                if(far <= best){ best = far; grabbed = h; }
+            });
+            selected = grabbed ? grabbed.item : null;
+            describe();
+            return true;
+        },
+        touchDragged: function(event, x, y, pointer){
+            if(grabbed == null) return;
+            var s = scale(), item = grabbed.item;
+            // snap to quarter units
+            var wx = Math.round((x - view.getWidth() / 2) / s * 4) / 4, wy = Math.round((y - view.getHeight() / 2) / s * 4) / 4;
+            if(grabbed.type == "muzzle"){
+                var back = spin(wx - num(item, "x", 5) * grabbed.side, wy - num(item, "y", 0), -num(item, "baseRotation", 0) * grabbed.side);
+                item.shootX = Math.round(back.x * grabbed.side * 4) / 4;
+                item.shootY = Math.round(back.y * 4) / 4;
+            }else{
+                item.x = wx * grabbed.side;
+                item.y = wy;
+                if(grabbed.type == "engine") enginesChanged = true;
+            }
+        },
+        touchUp: function(event, x, y, pointer, button){ grabbed = null; commit(); describe(); }
+    }));
+
+    d.cont.add(view).grow().row();
+    d.cont.add(info).growX().row();
+    var bar = new Table(), w = Math.min(180, (screenW() - 30) / 3);
+    bar.button("Weapon", Icon.add, run(function(){
+        selected = {name: "", x: 5, y: 0, reload: 30, mirror: true, bullet: {type: "BasicBulletType", damage: 10, speed: 5, lifetime: 40}};
+        weapons.push(selected);
+        commit();
+        describe();
+    })).size(w, 54);
+    bar.button("Engine", Icon.add, run(function(){
+        selected = {x: 0, y: -8, radius: 2.5, rotation: -90};
+        engines.push(selected);
+        enginesChanged = true;
+        commit();
+        describe();
+    })).size(w, 54);
+    bar.button("Save", Icon.save, run(function(){
+        data.weapons = weapons;
+        if(enginesChanged){ data.engines = engines; data.engineSize = 0; }
+        saveEntry(entry);
+    })).size(w, 54);
+    d.cont.add(bar).row();
+    var undoBar = new Table();
+    undoBar.button("Undo", Icon.undo, run(function(){ step(-1); })).size(w, 54);
+    undoBar.button("Redo", Icon.redo, run(function(){ step(1); })).size(w, 54);
+    d.cont.add(undoBar);
+    d.addCloseButton();
+    commit();
+    describe();
+    d.show();
+}
+
 // ---------- parts / drawers editor ----------
 // The preview is this mod's own approximation of how the game draws parts: heat glows, children and custom drawers are not all shown.
 var PART_DEFAULTS = {
     RegionPart: {suffix: "-part", name: "", progress: "warmup", x: 0, y: 0, rotation: 0, moveX: 0, moveY: 0, moveRot: 0, mirror: true, under: false, color: "ffffff", colorTo: "ffffff"},
     ShapePart: {progress: "warmup", x: 0, y: 0, rotation: 0, sides: 4, radius: 3, radiusTo: 5, rotateSpeed: 2, hollow: false, stroke: 1, mirror: false, color: "ffd37f"},
     HaloPart: {progress: "warmup", x: 0, y: 0, shapes: 3, sides: 3, radius: 2, triLength: 4, tri: true, haloRadius: 8, haloRotateSpeed: 1, mirror: false, color: "ffd37f"},
-    FlarePart: {progress: "warmup", x: 0, y: 0, sides: 4, radius: 3, radiusTo: 10, stroke: 2, rotation: 45, mirror: false, color1: "ffd37f"}
+    FlarePart: {progress: "warmup", x: 0, y: 0, sides: 4, radius: 3, radiusTo: 10, stroke: 2, rotation: 45, mirror: false, color1: "ffd37f"},
+    HoverPart: {x: 0, y: 0, rotation: 0, sides: 4, radius: 6, circles: 2, phase: 50, stroke: 3, minStroke: 0.12, mirror: false, color: "ffffff"},
+    EffectSpawnerPart: {progress: "warmup", x: 0, y: 0, width: 8, height: 8, rotation: 0, effect: "sparkShoot", effectColor: "ffd37f", effectChance: 0.1, effectInterval: 0, effectRot: 0, effectRandRot: 0, useProgress: true, mirror: false}
 };
 var DRAWER_DEFAULTS = {
     DrawDefault: {}, DrawRegion: {suffix: "-top", x: 0, y: 0, rotation: 0, rotateSpeed: 0, spinSprite: false},
@@ -1475,7 +2346,7 @@ var PROGRESS = ["warmup", "reload", "smoothReload", "charge", "recoil", "heat", 
 function openPartsEditor(){
     var d = new BaseDialog("Parts / Drawers Editor");
     var mod = null, file = null, data = null, saved = "", kind = "blocks", targets = [], drawers = [], firstDrawers = "";
-    var all = false, playing = [], zoom = 1, side = new Table(), sprites = {}, textures = {};
+    var all = false, broken = false, playing = [], zoom = 1, side = new Table(), sprites = {}, textures = {};
 
     function free(){ for(var k in textures) textures[k].dispose(); textures = {}; }
     function dirty(){ return data != null && JSON.stringify(output()) != saved; }
@@ -1502,10 +2373,15 @@ function openPartsEditor(){
     }
 
     function load(entry){
+        try{ open(entry); }
+        catch(e){ data = null; file = null; report(e); rebuild(); }
+    }
+
+    function open(entry){
         var parsed;
         try{ parsed = parse(entry.file.readString()); }
         catch(e){ Vars.ui.showErrorMessage("This file has a JSON error.\n" + safe(e.message)); return; }
-        mod = entry.mod; file = entry.file; kind = entry.kind; data = parsed; playing = []; all = false;
+        mod = entry.mod; file = entry.file; kind = entry.kind; data = parsed; playing = []; all = false; broken = false;
         free(); sprites = {};
         ["sprites", "sprites-override"].forEach(function(dir){
             walk(mod.file.child(dir), []).forEach(function(f){ if(String(f.extension()) == "png") sprites[String(f.nameWithoutExtension())] = f; });
@@ -1536,10 +2412,10 @@ function openPartsEditor(){
     function partTargets(){
         var out = [];
         function add(title, owner, x, y, mirror){ out.push({title: title, owner: owner, x: x || 0, y: y || 0, mirror: mirror}); }
-        if(kind == "blocks") drawers.forEach(function(dr, i){ if(dr.type == "DrawTurret") add("Turret parts (drawer #" + (i + 1) + ")", dr, 0, 0, false); });
+        if(kind == "blocks") drawers.forEach(function(dr, i){ if(dr && dr.type == "DrawTurret") add("Turret parts (drawer #" + (i + 1) + ")", dr, 0, 0, false); });
         else{
             add("Unit parts", data, 0, 0, false);
-            (data.weapons || []).forEach(function(w, i){ add("Weapon #" + (i + 1) + " parts " + (w.name || ""), w, Number(w.x || 0), Number(w.y || 0), w.mirror !== false); });
+            listOf(data.weapons).forEach(function(w, i){ if(!w) return; add("Weapon #" + (i + 1) + " parts " + (w.name || ""), w, Number(w.x || 0), Number(w.y || 0), w.mirror !== false); });
         }
         return out;
     }
@@ -1619,16 +2495,40 @@ function openPartsEditor(){
             }else if(type == "FlarePart"){
                 var len = (Number(p.radius || 3) + (Number(p.radiusTo || 10) - Number(p.radius || 3)) * t) * unit;
                 for(var k = 0; k < (p.sides || 4); k++) Drawf.tri(px, py, Number(p.stroke || 2) * unit, len, rot + k * 360 / (p.sides || 4));
+            }else if(type == "HoverPart"){
+                var rings = Math.min(20, p.circles || 2), clock = active(p) ? time : 0;
+                for(var c = 0; c < rings; c++){
+                    var fin = (clock / Number(p.phase || 50) + c / rings) % 1;
+                    Lines.stroke(((1 - fin) * Number(p.stroke === undefined ? 3 : p.stroke) + Number(p.minStroke === undefined ? 0.12 : p.minStroke)) * unit);
+                    Lines.poly(px, py, p.sides || 4, Number(p.radius || 4) * fin * unit, rot);
+                }
+            }else if(type == "EffectSpawnerPart"){
+                // the spawn area, with dots standing in for the chosen effect
+                var hw = Number(p.width || 0) / 2 * unit, hh = Number(p.height || 0) / 2 * unit;
+                var cos = Math.cos(rot * Math.PI / 180), sin = Math.sin(rot * Math.PI / 180);
+                function at(dx, dy){ return [px + dx * cos - dy * sin, py + dx * sin + dy * cos]; }
+                var pts = [at(-hw, -hh), at(hw, -hh), at(hw, hh), at(-hw, hh)];
+                Draw.color(Color.scarlet);
+                Lines.stroke(Scl.scl(2));
+                for(var q = 0; q < 4; q++) Lines.line(pts[q][0], pts[q][1], pts[(q + 1) % 4][0], pts[(q + 1) % 4][1]);
+                if(active(p)){
+                    Draw.color(colorOf(p.effectColor, "ffffff"));
+                    for(var m = 0; m < 6; m++){
+                        var age = time / 30 + m * 0.37, n = Math.floor(age) * 7 + m * 3;
+                        var dot = at(((n * 0.618) % 1 * 2 - 1) * hw, ((n * 0.414) % 1 * 2 - 1) * hh);
+                        Fill.circle(dot[0], dot[1], (1 - age % 1) * 0.8 * unit);
+                    }
+                }
             }
             Draw.color();
         }
         function parts(owner, ox, oy, side, under){
-            (owner.parts || []).forEach(function(p){ if(!!p.under == under) part(p, ox, oy, side); });
+            listOf(owner.parts).forEach(function(p){ if(p && !!p.under == under) part(p, ox, oy, side); });
         }
         function mirrored(owner, ox, oy, under, mirrorWeapon){
             (mirrorWeapon ? [1, -1] : [1]).forEach(function(w){
-                (owner.parts || []).forEach(function(p){
-                    if(!!p.under != under) return;
+                listOf(owner.parts).forEach(function(p){
+                    if(!p || !!p.under != under) return;
                     part(p, ox * w, oy, w);
                     if(p.mirror && !mirrorWeapon) part(p, ox, oy, -1);
                 });
@@ -1639,7 +2539,8 @@ function openPartsEditor(){
             mirrored(data, 0, 0, true, false);
             sprite(name, 0, 0);
             mirrored(data, 0, 0, false, false);
-            (data.weapons || []).forEach(function(wp){
+            listOf(data.weapons).forEach(function(wp){
+                if(!wp) return;
                 var wx = Number(wp.x || 0), wy = Number(wp.y || 0), two = wp.mirror !== false;
                 mirrored(wp, wx, wy, true, two);
                 if(wp.name){ sprite(String(wp.name), wx, wy); if(two) sprite(String(wp.name), -wx, wy, 0, true); }
@@ -1648,6 +2549,7 @@ function openPartsEditor(){
             return;
         }
         drawers.forEach(function(dr){
+            if(!dr) return;
             var on = active(dr), t = progress(dr), type = dr.type, n = dr.name ? String(dr.name) : name + (dr.suffix || DRAWER_DEFAULTS[type] && DRAWER_DEFAULTS[type].suffix || "");
             if(type == "DrawTurret"){
                 sprite("block-" + size, 0, 0);
@@ -1678,7 +2580,13 @@ function openPartsEditor(){
         });
     }
 
-    var view = extend(Element, {draw: function(){ draw(this); Draw.reset(); }});
+    var view = extend(Element, {draw: function(){
+        if(!broken){
+            try{ draw(this); }
+            catch(e){ broken = true; report(e); }
+        }
+        Draw.reset();
+    }});
 
     // ----- controls -----
     function playButton(t, on, toggle){
@@ -1711,7 +2619,9 @@ function openPartsEditor(){
     }
 
     function card(form, list, index, defaults, fallback){
-        var obj = list[index], type = obj.type || fallback, box = new Table(Styles.grayPanel), top = new Table();
+        var obj = list[index];
+        if(!obj || typeof obj != "object") return;
+        var type = obj.type || fallback, box = new Table(Styles.grayPanel), top = new Table();
         box.margin(8);
         top.add("[accent]#" + (index + 1) + " " + safe(type)).left().growX();
         playButton(top, function(){ return playing.indexOf(obj) >= 0; }, function(){
@@ -1740,6 +2650,17 @@ function openPartsEditor(){
     }
 
     function rebuild(){
+        try{ buildSide(); }
+        catch(e){ report(e); side.clear(); side.add("[scarlet]This file could not be shown.").wrap().growX(); }
+    }
+
+    function report(e){
+        Log.err("Parts editor: " + e + (e.lineNumber ? " (line " + e.lineNumber + ")" : ""));
+        var text = safe(e.message || e) + (e.lineNumber ? " (line " + e.lineNumber + ")" : "");
+        Core.app.post(run(function(){ Vars.ui.showErrorMessage("Parts editor error:\n" + text); }));
+    }
+
+    function buildSide(){
         side.clear(); side.top();
         choiceButton(side, file == null ? "Choose a block or unit" : file.nameWithoutExtension(), files().map(function(e){ return e.title; }), function(n){
             var found = files().filter(function(e){ return e.title == n; });
@@ -1757,8 +2678,8 @@ function openPartsEditor(){
         }
         partTargets().forEach(function(target){
             form.add("[accent]" + safe(target.title)).left().padTop(12).row();
-            (target.owner.parts || []).forEach(function(unused, i){ card(form, target.owner.parts, i, PART_DEFAULTS, "RegionPart"); });
-            addButton(form, "Add part", PART_DEFAULTS, function(){ if(!target.owner.parts) target.owner.parts = []; return target.owner.parts; });
+            listOf(target.owner.parts).forEach(function(unused, i){ card(form, target.owner.parts, i, PART_DEFAULTS, "RegionPart"); });
+            addButton(form, "Add part", PART_DEFAULTS, function(){ if(!Array.isArray(target.owner.parts)) target.owner.parts = target.owner.parts ? [target.owner.parts] : []; return target.owner.parts; });
         });
         side.pane(form).grow();
     }
@@ -1882,6 +2803,7 @@ var SUN_COLORS = ["ff7a38", "ff9638", "ffc64c", "ffc64c", "ffe371", "f4ee8e"];
 var LANDS = [["5c8a4a", "b5a06a"], ["8a6a52", "5e4638"], ["4a6fa8", "7aa8c8"], ["7b5a8c", "c08aa0"], ["9a9fb4", "6e7080"]];
 
 function randomInt(n){ return Math.floor(Math.random() * n); }
+function listOf(x){ return Array.isArray(x) ? x : x ? [x] : []; }
 function copyOf(o){ return JSON.parse(JSON.stringify(o)); }
 
 function newMesh(type, radius){
@@ -2609,8 +3531,8 @@ Events.on(ClientLoadEvent, cons(function(e){
     // "Mod Editor" opens a side menu on PC, like Play does. Phones have no side menus, so it opens the tools directly.
     var MenuButton = Packages.mindustry.ui.fragments.MenuFragment.MenuButton;
     var tools = new MenuButton("Explorer", Icon.folder, run(openTools));
-    var planets = new MenuButton("Planet Mesh Editor", Icon.planet, run(openPlanetEditor));
-    Vars.ui.menufrag.addButton(new MenuButton("Mod Editor", Icon.pencil, run(openTools), tools, planets, new MenuButton("Parts/Drawers Editor", Icon.settings, run(openPartsEditor))));
+    var editors = new MenuButton("Editors", Icon.pencil, run(openEditors));
+    Vars.ui.menufrag.addButton(new MenuButton("Mod Editor", Icon.pencil, run(openTools), tools, editors));
 }));
 
 var open = false;
