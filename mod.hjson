@@ -2,7 +2,8 @@ name: modding-tools-melu
 displayName: "Mod editor"
 author: "@Melushka_frr & Claude"
 description: "(Vibecoded)
-This mod adds few tools what can help with modding"
+This mod adds few tools what can help with modding
+also its related to Patch Editor and i type this so there's no confusion about the authors"
 subtitle: "Vibecoded"
-version: "Build 6"
+version: "Build 7"
 minGameVersion: "159"
