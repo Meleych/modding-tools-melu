@@ -37,9 +37,36 @@ function isStack(v){
     return parts.length == 2 && parts[0] != "" && only(parts[0], LOWER + DIGITS + "-") && only(parts[1], DIGITS);
 }
 
+// ---------- settings and the "changed by" comment ----------
+
+var HIDE_ZIPPED = "modtools-hide-zipped", MARK_FILES = "modtools-mark-files";
+var MARK = "Mod editor used to change this file";
+
+// writes a text file, adding the comment if that option is on (or the file already has it)
+function writeText(file, text){
+    var old = file.exists() ? String(file.readString()) : null;
+    if(old === text) return; // nothing changed
+    var wanted = Core.settings.getBool(MARK_FILES, false) || (old != null && old.indexOf(MARK) >= 0);
+    if(wanted && text.indexOf(MARK) < 0){
+        var ext = String(file.extension());
+        text = (ext == "properties" ? "#" : "//") + MARK + "\n" + text;
+    }
+    file.writeString(text);
+}
+
+function addSettings(){
+    var names = Core.bundle.getProperties();
+    names.put("setting." + HIDE_ZIPPED + ".name", "Don't show mods that aren't unpacked");
+    names.put("setting." + MARK_FILES + ".name", "Add a comment in every changed file");
+    Vars.ui.settings.addCategory("Mod Editor", Icon.pencil, cons(function(table){
+        table.checkPref(HIDE_ZIPPED, false);
+        table.checkPref(MARK_FILES, false);
+    }));
+}
+
 // a comment marker at the start of the file or after a space
 function hasComments(text){
-    var s = " " + text.split("\n").join(" ").split("\r").join(" ").split("\t").join(" ");
+    var s = " " + text.split("//" + MARK).join("").split("\n").join(" ").split("\r").join(" ").split("\t").join(" ");
     return s.indexOf(" //") >= 0 || s.indexOf(" /*") >= 0 || s.indexOf(" #") >= 0;
 }
 
@@ -47,13 +74,270 @@ function isModName(name){
     return name != "" && name.charAt(0) != "-" && only(name, LOWER + DIGITS + "-");
 }
 
+var ZipFi = Packages.arc.files.ZipFi;
+var META_FILES = ["mod.json", "mod.hjson", "plugin.json", "plugin.hjson"];
+
+function metaFile(dir){
+    for(var i = 0; i < META_FILES.length; i++){
+        var f = dir.child(META_FILES[i]);
+        if(f.exists()) return f;
+    }
+    return null;
+}
+// like the game: a mod may sit inside a single subfolder (GitHub downloads do)
+function modRoot(dir){
+    if(metaFile(dir) != null) return dir;
+    var children = dir.list();
+    return children.length == 1 && children[0].isDirectory() ? children[0] : dir;
+}
+// a broken mod.json still gives an entry, so that it can be fixed here
+function readMeta(root){
+    try{ return parse(metaFile(root).readString()) || {}; }catch(e){ return {}; }
+}
+function internalName(meta, fallback){
+    return meta.name ? String(meta.name).toLowerCase().split(" ").join("-") : slug(fallback);
+}
+function entry(name, title, icon, root, source, loaded){
+    return {
+        name: name, title: title, icon: icon, file: root, source: source, loaded: loaded,
+        packed: !source.isDirectory(),
+        enabled: function(){ return loaded == null || loaded.enabled(); }
+    };
+}
+
+// every mod: the ones the game loaded (folder, zip, jar, workshop), plus any it hasn't loaded from the mods folder
 function mods(){
-    var out = [];
-    Vars.mods.list().each(cons(function(m){ if(m.name != "modding-tools-melu") out.push(m); }));
+    var out = [], seen = {};
+    Vars.mods.list().each(cons(function(m){
+        seen[key(m.file)] = true;
+        if(String(m.name) == "modding-tools-melu" || !m.file.exists()) return;
+        var root = m.file.isDirectory() ? m.root : m.file;
+        out.push(entry(String(m.name), String(m.meta.displayName || m.name), m.iconTexture, root, m.file, m));
+    }));
+    var found = Vars.modDirectory.list();
+    for(var i = 0; i < found.length; i++){
+        var f = found[i], zip = null, ext = String(f.extension()).toLowerCase();
+        if(seen[key(f)] || String(f.name()).charAt(0) == ".") continue;
+        if(!f.isDirectory() && ext != "zip" && ext != "jar") continue;
+        try{
+            if(!f.isDirectory()) zip = new ZipFi(f);
+            var root = modRoot(zip || f);
+            if(metaFile(root) != null){
+                var meta = readMeta(root), name = internalName(meta, f.nameWithoutExtension());
+                if(name != "modding-tools-melu") out.push(entry(name, String(meta.displayName || meta.name || f.name()), null, zip ? f : root, f, null));
+            }
+        }catch(e){
+            Log.err("Mod Tools: can't read " + f.name() + ": " + e);
+        }finally{
+            if(zip != null) zip.delete(); // only closes the zip
+        }
+    }
+    // mod pickers go by title, so titles have to differ
+    var titles = {};
+    out.forEach(function(m){
+        if(titles["$" + m.title]) m.title += " (" + m.source.name() + ")";
+        titles["$" + m.title] = true;
+    });
     return out;
 }
 
-function isFolder(mod){ return mod.file.isDirectory(); }
+function isFolder(mod){ return !mod.packed && mod.file.isDirectory(); }
+
+// ---------- licenses: may this mod be edited? ----------
+// Plain string checks only (no regex, see above). This reads what the author wrote; it is not legal advice.
+
+// phrases that forbid editing, wherever they are written
+var FORBIDS = ["do not modify", "don't modify", "do not edit", "don't edit", "no modifications allowed", "not allowed to modify", "not allowed to edit",
+    "attribution-noderivatives", "attribution-noncommercial-noderivatives", "attribution-noderivs", "attribution-noncommercial-noderivs",
+    "cc by-nd", "cc-by-nd", "cc by-nc-nd", "cc-by-nc-nd"];
+// name, then a phrase found in that license
+var OPEN_LICENSES = [["MIT", "permission is hereby granted, free of charge"], ["MIT", "mit license"], ["Apache", "apache license"],
+    ["GPL", "gnu general public license"], ["LGPL", "gnu lesser general public"], ["AGPL", "gnu affero general public"],
+    ["MPL", "mozilla public license"], ["BSD", "redistribution and use in source and binary forms"], ["ISC", "permission to use, copy, modify"],
+    ["Unlicense", "free and unencumbered software"], ["zlib", "permission is granted to anyone to use this software for any purpose"],
+    ["CC0", "cc0"], ["Creative Commons", "creative commons attribution"], ["Creative Commons", "cc by"], ["Creative Commons", "cc-by"]];
+// short names an author may put in "license" in mod.json
+var OPEN_IDS = ["mit", "apache", "gpl", "lgpl", "agpl", "mpl", "bsd", "isc", "unlicense", "zlib", "cc0", "cc-by", "cc by"];
+var ALLOWED = "modtools-allowed-";
+var WARNING = "[red]Warning, if you a sneaky stealer who wants to made a false copy of this mod or clone it and etc you will get cursed for your entire life, you was warned. . .[]";
+
+// lower case with single spaces, so that line breaks don't hide a phrase
+function plain(text){
+    return String(text).toLowerCase().split("\n").join(" ").split("\r").join(" ").split("\t").join(" ")
+        .split(" ").filter(function(w){ return w != ""; }).join(" ");
+}
+
+function forbids(text){ return FORBIDS.some(function(p){ return text.indexOf(p) >= 0; }); }
+
+// reads the license, readme and mod info of one folder (or folder inside a zip) into "found"
+function scanLicense(dir, found){
+    var children = dir.list();
+    for(var i = 0; i < children.length; i++){
+        var f = children[i], name = String(f.name()).toLowerCase();
+        var isLicense = name.indexOf("license") == 0 || name.indexOf("licence") == 0 || name.indexOf("copying") == 0 || name.indexOf("unlicense") == 0;
+        if(f.isDirectory() || (!isLicense && name.indexOf("readme") != 0)) continue;
+        var raw = String(f.readString()), text = plain(raw);
+        if(!isLicense){
+            if(forbids(text) || text.indexOf("all rights reserved") >= 0) found.no.push(raw);
+            continue;
+        }
+        var open = OPEN_LICENSES.filter(function(l){ return text.indexOf(l[1]) >= 0; });
+        // BSD licenses also say "all rights reserved", so open licenses are checked first
+        if(forbids(text) || (open.length == 0 && text.indexOf("all rights reserved") >= 0)) found.no.push(raw);
+        else if(open.length > 0){ found.open.push(raw); found.name = open[0][0]; }
+        else found.other.push(raw);
+    }
+    if(metaFile(dir) == null) return;
+    var meta = readMeta(dir), about = plain(meta.description || ""), id = plain(meta.license || "");
+    if(forbids(about) || about.indexOf("all rights reserved") >= 0) found.no.push(String(meta.description));
+    if(id == "") return;
+    var label = "mod.json says: license " + meta.license;
+    if(forbids(id) || id.indexOf("-nd") >= 0 || id.indexOf("all rights reserved") >= 0) found.no.push(label);
+    else if(OPEN_IDS.some(function(p){ return id.indexOf(p) == 0; })){ found.open.push(label); found.name = String(meta.license); }
+    else found.other.push(label);
+}
+
+// kind is "open", "restricted", "unknown" or "none"; text is what that was decided from
+function licenseOf(mod){
+    var found = {no: [], open: [], other: [], name: ""}, zip = null;
+    try{
+        if(mod.packed){
+            zip = new ZipFi(mod.source);
+            scanLicense(modRoot(zip), found);
+        }else{
+            scanLicense(mod.file, found);
+            if(key(mod.source) != key(mod.file)) scanLicense(mod.source, found);
+        }
+    }catch(e){
+        Log.err("Mod Tools: can't check the license of " + mod.name + ": " + e);
+    }finally{
+        if(zip != null) zip.delete();
+    }
+    // the strictest answer wins
+    if(found.no.length > 0) return {kind: "restricted", label: "The author does not seem to allow editing this mod.", text: found.no.join("\n\n")};
+    if(found.open.length > 0) return {kind: "open", label: found.name + " license", text: found.open.join("\n\n")};
+    if(found.other.length > 0) return {kind: "unknown", label: "This mod has a license that Mod Tools doesn't recognize.", text: found.other.join("\n\n")};
+    return {kind: "none", label: "This mod has no license, so the author has not given permission to edit it.", text: ""};
+}
+
+// remembered per mod, and asked again if the kind of license changes
+function allow(name, kind){ Core.settings.put(ALLOWED + name + "-" + kind, true); }
+function allowed(mod, license){ return license.kind == "open" || Core.settings.getBool(ALLOWED + mod.name + "-" + license.kind, false); }
+function mayEdit(mod){ return allowed(mod, licenseOf(mod)); }
+
+// runs "then" only if the mod may be edited, asking first when the license doesn't say so
+function withPermission(mod, then){
+    var license = licenseOf(mod);
+    if(allowed(mod, license)){ then(); return; }
+    Vars.ui.showConfirm("Permission needed", license.label + "\n\nContinue only if you made " + safe(mod.title) + " or its author gave you permission. Do you?\n\n" + WARNING, run(function(){
+        allow(mod.name, license.kind);
+        then();
+    }));
+}
+
+function showLicense(license){
+    var d = new BaseDialog("License");
+    d.cont.pane(cons(function(p){ p.add(safe(license.text)).width(Math.min(600, screenW() - 60)).wrap(); })).grow();
+    d.addCloseButton();
+    d.show();
+}
+
+// ---------- importing and unpacking zips ----------
+
+// compiled Java mods only load from the packed file and have nothing to edit
+function isCompiled(root){
+    return walk(root, []).some(function(f){
+        var e = String(f.extension());
+        return e == "class" || e == "dex";
+    });
+}
+
+function extract(from, to){
+    to.mkdirs();
+    var children = from.list();
+    for(var i = 0; i < children.length; i++){
+        var parts = String(children[i].path()).split("/").filter(function(p){ return p != ""; });
+        var name = parts[parts.length - 1];
+        // never write outside the mod folder
+        if(!name || name == "." || name == "..") continue;
+        if(children[i].isDirectory()) extract(children[i], to.child(name));
+        else to.child(name).write(children[i].read(), false);
+    }
+}
+
+function freeFolder(name){
+    var base = slug(name) || "mod", dir = Vars.modDirectory.child(base);
+    for(var i = 2; dir.exists(); i++) dir = Vars.modDirectory.child(base + "-" + i);
+    return dir;
+}
+
+// opens a zip, checks it is an editable mod, and hands its root to "use"
+function withZip(file, use){
+    var zip = new ZipFi(file);
+    try{
+        var root = modRoot(zip);
+        if(metaFile(root) == null) throw "No mod.json or mod.hjson in this zip.";
+        if(isCompiled(root)) throw "This is a compiled Java mod, so there are no files to edit. Install it from the game's Mods menu.";
+        return use(root);
+    }finally{
+        zip.delete();
+    }
+}
+
+function extractMod(root, name){
+    var dir = freeFolder(name);
+    try{ extract(root, dir); }
+    catch(e){ dir.deleteDirectory(); throw e; }
+    return dir;
+}
+
+function importZip(done){
+    try{
+        Packages.mindustry.ui.FileChooser.open("zip").submit(cons(function(picked){
+            // phones hand over a stream rather than a real file, so copy it first
+            var temp = Vars.dataDirectory.child("mod-tools-import.zip");
+            try{
+                temp.write(picked.read(), false);
+                var result = withZip(temp, function(root){
+                    var meta = readMeta(root), name = internalName(meta, picked.nameWithoutExtension());
+                    if(mods().some(function(m){ return m.name == name; })) throw "You already have a mod called " + name + ". If it is zipped, select it and press Unpack (turn off hiding in Settings if you can't see it).";
+                    extractMod(root, name);
+                    return name;
+                });
+                Vars.ui.showInfo("Imported " + safe(result) + ". You can edit it now. Restart the game to load it.");
+                done(result);
+            }catch(e){
+                Vars.ui.showErrorMessage("Couldn't import: " + safe(e));
+            }finally{
+                temp.delete();
+            }
+        }));
+    }catch(e){ Vars.ui.showErrorMessage("Couldn't open the file picker: " + e); }
+}
+
+// turns an installed zip into a folder; the zip is kept as a backup outside the mods folder
+function unpackMod(mod, done){
+    Vars.ui.showConfirm("Unpack", "Unpack " + safe(mod.title) + " into a folder so it can be edited?\nThe zip is moved to mod-tools-backups.", run(function(){
+        var dir = null;
+        try{
+            dir = withZip(mod.source, function(root){ return extractMod(root, mod.name); });
+            var backups = Vars.dataDirectory.child("mod-tools-backups");
+            backups.mkdirs();
+            var backup = backups.child(mod.source.name());
+            for(var i = 2; backup.exists(); i++) backup = backups.child(i + "-" + mod.source.name());
+            backup.write(mod.source.read(), false);
+            // the game holds the zip open; close it or Windows won't delete it
+            if(mod.loaded != null && mod.loaded.root != mod.loaded.file) mod.loaded.root.delete();
+            if(!mod.source.delete()) throw "The zip is in use and couldn't be moved.";
+            Vars.ui.showInfo("Unpacked. Restart the game before using the Mods menu.");
+            done();
+        }catch(e){
+            // two copies of one mod would clash
+            if(dir != null && mod.source.exists()) dir.deleteDirectory();
+            Vars.ui.showErrorMessage("Couldn't unpack: " + safe(e));
+        }
+    }));
+}
 
 function walk(dir, list){
     if(!dir.exists()) return list;
@@ -233,7 +517,7 @@ function openCode(mod, file){
         catch(e){ status.setText("[red]" + String(e.message).split("[").join("[[")); return false; }
     }
     function save(){
-        file.writeString(area.getText());
+        writeText(file, String(area.getText()));
         saved = String(area.getText());
         if(check()) status.setText("[green]Saved");
     }
@@ -455,7 +739,7 @@ function openForm(mod, file, data){
     }
 
     function save(){
-        file.writeString(JSON.stringify(data, null, 2) + "\n");
+        writeText(file, JSON.stringify(data, null, 2) + "\n");
         saved = JSON.stringify(data);
         Vars.ui.showInfoFade("Saved");
     }
@@ -1159,7 +1443,7 @@ function createFile(mod, path, text){
     if(f.exists()){ Vars.ui.showInfo("A file with that name already exists."); return; }
     function done(){ if(refreshExplorer) refreshExplorer(); }
     if(String(f.extension()) != "png"){
-        f.writeString(text);
+        writeText(f, text);
         done();
         openEditor(mod, f);
         return;
@@ -1216,9 +1500,10 @@ function newMod(done){
         if(!isModName(name)){ Vars.ui.showInfo("Use only letters, numbers and dashes."); return; }
         var dir = Vars.modDirectory.child(name);
         if(dir.exists()){ Vars.ui.showInfo("A mod folder with that name already exists."); return; }
-        dir.child("mod.json").writeString(JSON.stringify({name: name, displayName: name, author: "me", version: "1.0", minGameVersion: "159"}, null, 2));
+        writeText(dir.child("mod.json"), JSON.stringify({name: name, displayName: name, author: "me", version: "1.0", minGameVersion: "159"}, null, 2));
         dir.child("content/blocks").mkdirs();
         dir.child("sprites").mkdirs();
+        allow(name, "none"); // you made it
         Vars.ui.showInfo("Mod created! Add some files, then restart the game once so it loads.");
         done(dir);
     }));
@@ -1226,13 +1511,10 @@ function newMod(done){
 
 function showHelp(){
     var d = new BaseDialog("How to mod");
-    d.cont.add("[accent]1.[] Press [accent]New mod[], or pick one of yours.\n\n[accent]2.[] Press [accent]New file[] and choose a block, item or liquid.\n\n[accent]3.[] Change the values and press [accent]Save[].\n\n[accent]4.[] Make a sprite with the same file name to give it a picture.\n\n[accent]5.[] New files need [accent]Restart game[]. Small edits can use [accent]Reload[] from the main menu.\n\n[lightgray]Press F8 to open these tools.").width(Math.min(500, screenW() - 40)).wrap();
+    d.cont.add("[accent]1.[] Press [accent]New mod[] or [accent]Import zip[], or pick one of yours. Unpack zipped ones to edit them.\n\n[accent]2.[] Press [accent]New file[] and choose a block, item or liquid.\n\n[accent]3.[] Change the values and press [accent]Save[].\n\n[accent]4.[] Make a sprite with the same file name to give it a picture.\n\n[accent]5.[] New files need [accent]Restart game[]. Small edits can use [accent]Reload[] from the main menu.\n\n[lightgray]Press F8 to open these tools.").width(Math.min(500, screenW() - 40)).wrap();
     d.addCloseButton();
     d.show();
 }
-
-// a mod created this session isn't in Vars.mods yet, so wrap its folder
-var created = [];
 
 // menu of the editors that open on their own (add new ones to this list)
 function openEditors(){
@@ -1369,7 +1651,19 @@ function openTools(){
         files.clear();
         files.top();
         if(current == null) return;
-        var mod = current, groups = {};
+        var mod = current, groups = {}, license = licenseOf(mod);
+        if(!allowed(mod, license)){
+            files.add("[scarlet]Locked. []" + license.label).pad(20).wrap().growX().row();
+            files.add(WARNING).pad(20).padTop(0).wrap().growX().row();
+            if(license.text != "") files.button("Read what it says", Icon.book, run(function(){ showLicense(license); })).size(240, 54).padBottom(6).row();
+            files.button("I have permission", Icon.ok, run(function(){ withPermission(mod, rebuild); })).size(240, 54);
+            return;
+        }
+        if(mod.packed){
+            files.add("This mod is still zipped. Unpack it to see and edit its files.").pad(20).wrap().growX().row();
+            files.button("Unpack", Icon.folder, run(function(){ unpackMod(mod, rebuild); })).size(200, 54);
+            return;
+        }
         walk(mod.file, []).forEach(function(f){
             if(!isText(f) && String(f.extension()) != "png") return;
             var path = rel(mod, f).split("\\").join("/");
@@ -1397,8 +1691,10 @@ function openTools(){
     }
 
     function rebuild(){
-        var list = folderMods();
-        var same = current == null ? [] : list.filter(function(e){ return e.name == current.name; });
+        var hide = Core.settings.getBool(HIDE_ZIPPED, false);
+        var list = mods().filter(function(e){ return !hide || !e.packed; });
+        var same = current == null ? [] : list.filter(function(e){ return key(e.source) == key(current.source); });
+        if(same.length == 0 && current != null) same = list.filter(function(e){ return e.name == current.name; });
         current = same.length > 0 ? same[0] : (list.length > 0 ? list[0] : null);
 
         modList.clear();
@@ -1412,20 +1708,28 @@ function openTools(){
             var label = b.add(safe(e.title)).left().width(150).get();
             label.setEllipsis(true);
             label.setAlignment(Align.left);
+            if(e.packed) b.add("[gray]zip").padLeft(6);
             b.clicked(run(function(){ current = e; query = ""; search.setText(""); rebuild(); }));
-            b.update(run(function(){ b.setChecked(current != null && e.name == current.name); }));
+            b.update(run(function(){ b.setChecked(current != null && key(e.source) == key(current.source)); }));
             var cell = modList.add(b).height(56).pad(3);
             if(wide) cell.growX().row();
         });
 
         head.clear();
         if(current == null){
-            head.add("No mods yet. Press [accent]New mod[] to make your first one.").growX().wrap().pad(10);
+            head.add(hide && mods().length > 0 ? "Zipped mods are hidden. Turn that off in Settings > Mod Editor to see them." : "No mods yet. Press [accent]New mod[] to make your first one.").growX().wrap().pad(10);
         }else{
             head.add("[accent]" + safe(current.title)).left().growX().minWidth(0);
-            head.button("New file", Icon.add, run(function(){ newFile(current); })).size(160, 52);
+            if(!current.packed && mayEdit(current)) head.button("New file", Icon.add, run(function(){ newFile(current); })).size(160, 52);
         }
         rebuildFiles();
+    }
+
+    // show the mod with this name after it was created or imported
+    function select(name){
+        current = mods().filter(function(m){ return m.name == name; })[0] || null;
+        query = ""; search.setText("");
+        rebuild();
     }
 
     function action(t, name, icon, fn){
@@ -1447,15 +1751,17 @@ function openTools(){
     var side = new Table(Styles.grayPanel);
     side.margin(8);
     if(wide) side.pane(modList).grow().row();
-    else side.pane(modList).growX().height(64);
-    var add = side.button("New mod", Icon.add, run(function(){
+    else side.pane(modList).growX().height(64).row();
+    var buttons = new Table();
+    var add = buttons.button("New mod", Icon.add, run(function(){
         newMod(function(dir){
-            created.push({name: String(dir.name()), title: String(dir.name()), icon: null, file: dir});
-            current = created[created.length - 1];
-            rebuild();
+            select(String(dir.name()));
         });
     })).height(52);
-    if(wide) add.growX(); else add.width(140);
+    add.growX();
+    if(wide) buttons.row();
+    buttons.button("Import zip", Icon.download, run(function(){ importZip(select); })).growX().height(52);
+    side.add(buttons).growX();
 
     var main = new Table();
     main.add(head).growX().row();
@@ -1497,7 +1803,7 @@ function contentEntries(mod){
     return out;
 }
 function saveEntry(entry){
-    entry.file.writeString(JSON.stringify(entry.data, null, 2) + "\n");
+    writeText(entry.file, JSON.stringify(entry.data, null, 2) + "\n");
     Vars.ui.showInfoFade("Saved. Restart the game to apply.");
 }
 // "wanted" is optional and hides the mods it returns false for
@@ -1505,8 +1811,8 @@ function pickMod(then, wanted, none){
     var list = folderMods();
     if(wanted) list = list.filter(wanted);
     var names = list.map(function(m){ return m.title; });
-    if(list.length == 0){ Vars.ui.showInfo(none || "Create a folder mod first."); return; }
-    choose("Choose a mod", names, function(n){ then(list[names.indexOf(n)]); }, null, function(n){ return modIcon(list[names.indexOf(n)]); });
+    if(list.length == 0){ Vars.ui.showInfo(none || "Create, import or unpack a mod first."); return; }
+    choose("Choose a mod", names, function(n){ var mod = list[names.indexOf(n)]; withPermission(mod, function(){ then(mod); }); }, null, function(n){ return modIcon(list[names.indexOf(n)]); });
 }
 function modIcon(mod){ return mod.icon != null ? new TextureRegion(mod.icon) : Icon.book; }
 
@@ -1976,7 +2282,7 @@ function sectorDialog(mod, planet){
     }
     list.sort(function(a, b){ return depth(a) - depth(b); });
 
-    function write(s){ s.file.writeString(JSON.stringify(s.data, null, 2) + "\n"); }
+    function write(s){ writeText(s.file, JSON.stringify(s.data, null, 2) + "\n"); }
     // rewrites the chain: each sector needs the one before it to be captured
     function relink(){
         list.forEach(function(s, i){
@@ -2664,10 +2970,10 @@ function openPartsEditor(){
         side.clear(); side.top();
         choiceButton(side, file == null ? "Choose a block or unit" : file.nameWithoutExtension(), files().map(function(e){ return e.title; }), function(n){
             var found = files().filter(function(e){ return e.title == n; });
-            if(found.length > 0) guard(function(){ load(found[0]); });
+            if(found.length > 0) guard(function(){ withPermission(found[0].mod, function(){ load(found[0]); }); });
         });
         side.row();
-        if(data == null){ side.add("[lightgray]Only mods stored as folders can be edited.").wrap().growX(); return; }
+        if(data == null){ side.add("[lightgray]Zipped mods have to be unpacked in Explorer first.").wrap().growX(); return; }
         var form = new Table();
         form.top();
         if(hasComments(String(file.readString()))) form.add("[scarlet]Saving removes comments from this file.").wrap().growX().row();
@@ -2687,7 +2993,7 @@ function openPartsEditor(){
     function save(){
         if(file == null) return;
         var out = output();
-        file.writeString(JSON.stringify(out, null, 2) + "\n");
+        writeText(file, JSON.stringify(out, null, 2) + "\n");
         saved = JSON.stringify(out);
         Vars.ui.showInfoFade("Saved. Restart the game to see it in-game.");
     }
@@ -3111,9 +3417,7 @@ function planetFiles(mod){
     return walk(dir, []).filter(function(f){ return ["json", "hjson"].indexOf(String(f.extension())) >= 0; });
 }
 
-function folderMods(){
-    return mods().filter(isFolder).map(function(m){ return {name: String(m.name), title: String(m.meta.displayName || m.name), icon: m.iconTexture, file: m.file}; }).concat(created);
-}
+function folderMods(){ return mods().filter(isFolder); }
 
 function openPlanetEditor(){
     var d = new BaseDialog("Planet Mesh Editor");
@@ -3178,7 +3482,7 @@ function openPlanetEditor(){
             if(id == ""){ Vars.ui.showInfo("Use at least one English letter or number."); return; }
             var f = mod.file.child("content/planets/" + id + ".json");
             if(f.exists() || mod.file.child("content/planets/" + id + ".hjson").exists()){ Vars.ui.showInfo("A planet with that name already exists."); return; }
-            f.writeString(JSON.stringify({
+            writeText(f, JSON.stringify({
                 name: title, parent: "sun", radius: 1, alwaysUnlocked: true, accessible: true,
                 hasAtmosphere: true, atmosphereColor: "4c8ac9", atmosphereRadIn: 0.02, atmosphereRadOut: 0.3, iconColor: "7d9bd1",
                 mesh: newMesh("NoiseMesh", 1), cloudMesh: newMesh("HexSkyMesh", 1)
@@ -3191,7 +3495,7 @@ function openPlanetEditor(){
     function save(){
         if(file == null) return;
         var out = output();
-        file.writeString(JSON.stringify(out, null, 2) + "\n");
+        writeText(file, JSON.stringify(out, null, 2) + "\n");
         saved = JSON.stringify(out);
         if(refreshExplorer) refreshExplorer();
         Vars.ui.showInfoFade("Saved. Restart the game to use it in-game.");
@@ -3426,22 +3730,21 @@ function openPlanetEditor(){
         var top = new Table();
         top.button(mod == null ? "No mod" : safe(mod.title), Icon.book, run(function(){
             var list = folderMods(), names = list.map(function(e){ return e.title; });
-            choose("Choose a mod", names, function(n){ guard(function(){ selectMod(list[names.indexOf(n)]); }); });
+            choose("Choose a mod", names, function(n){ var picked = list[names.indexOf(n)]; guard(function(){ withPermission(picked, function(){ selectMod(picked); }); }); });
         })).growX().height(48);
         top.button("New mod", Icon.add, run(function(){
             guard(function(){
                 newMod(function(dir){
-                    var entry = {name: String(dir.name()), title: String(dir.name()), icon: null, file: dir};
-                    created.push(entry);
                     if(refreshExplorer) refreshExplorer();
-                    selectMod(entry);
+                    var made = folderMods().filter(function(m){ return m.name == String(dir.name()); })[0];
+                    if(made) selectMod(made);
                 });
             });
         })).size(150, 48).padLeft(4);
         side.add(top).growX().row();
 
         if(mod == null){
-            side.add("A planet is saved inside a mod. Press [accent]New mod[] first.").growX().wrap().pad(10).row();
+            side.add("A planet is saved inside a mod. Choose one with the button above, or press [accent]New mod[].").growX().wrap().pad(10).row();
             return;
         }
 
@@ -3515,7 +3818,8 @@ function openPlanetEditor(){
     }));
     d.hidden(run(function(){ preview.dispose(); }));
 
-    var list = folderMods();
+    // never open a locked mod on its own
+    var list = folderMods().filter(mayEdit);
     var wanted = current == null ? [] : list.filter(function(e){ return e.name == current.name; });
     // open on a mod that already has a planet
     var withPlanet = list.filter(function(e){ return planetFiles(e).length > 0; });
@@ -3527,6 +3831,7 @@ function openPlanetEditor(){
 }
 
 Events.on(ClientLoadEvent, cons(function(e){
+    addSettings();
     mods().forEach(snapshot);
     // "Mod Editor" opens a side menu on PC, like Play does. Phones have no side menus, so it opens the tools directly.
     var MenuButton = Packages.mindustry.ui.fragments.MenuFragment.MenuButton;
